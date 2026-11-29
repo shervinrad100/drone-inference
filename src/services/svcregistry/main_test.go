@@ -12,7 +12,7 @@ import (
 
 // the purpose is to just test the response shape
 
-func TestRegisterServiceHandler(t *testing.T) {
+func TestRegisterInstance(t *testing.T) {
 	s := &server{registry: newRegistry()}
 
 	// build the request and response writer
@@ -52,7 +52,7 @@ func TestRegisterServiceHandler(t *testing.T) {
 
 }
 
-func TestRegisterServiceHandlerWithBadRequest(t *testing.T) {
+func TestRegisterInstanceWithBadRequest(t *testing.T) {
 	tests := []struct {
 		name      string
 		serviceId string
@@ -92,5 +92,9 @@ func TestRegisterServiceHandlerWithBadRequest(t *testing.T) {
 
 		})
 	}
+
+}
+
+func TestGetServiceById(t *testing.T) {
 
 }

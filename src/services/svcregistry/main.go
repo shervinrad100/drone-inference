@@ -24,22 +24,6 @@ import (
 
 // client caches latest registry
 
-func writeJson(w http.ResponseWriter, code int, body any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-
-	resp, err := json.Marshal(body)
-	if err != nil {
-		slog.Error("failed to marshal response", "err", err)
-		w.WriteHeader(http.StatusInternalServerError)
-		return
-	}
-	w.WriteHeader(code)
-	if _, err := w.Write(resp); err != nil {
-		slog.Debug("failed to write response", "err", err)
-	}
-}
-
 type server struct {
 	registry Registry
 }
@@ -88,7 +72,19 @@ func (s *server) registerInstance(w http.ResponseWriter, req *http.Request) {
 
 	// respond
 	w.Header().Set("Location", fmt.Sprintf("/services/%s/instances/%s", serviceId, instance.ID))
-	writeJson(w, http.StatusCreated, instance)
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+
+	resp, err := json.Marshal(instance)
+	if err != nil {
+		slog.Error("failed to marshal response", "err", err)
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+	w.WriteHeader(http.StatusCreated)
+	if _, err := w.Write(resp); err != nil {
+		slog.Debug("failed to write response", "err", err)
+	}
 }
 
 func (s *server) getServiceById(w http.ResponseWriter, req *http.Request) {
