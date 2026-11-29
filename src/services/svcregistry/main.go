@@ -70,17 +70,17 @@ func (s *server) registerInstance(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	// respond
-	w.Header().Set("Location", fmt.Sprintf("/services/%s/instances/%s", serviceId, instance.ID))
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-
 	resp, err := json.Marshal(instance)
 	if err != nil {
 		slog.Error("failed to marshal response", "err", err)
 		w.WriteHeader(http.StatusInternalServerError)
 		return
 	}
+
+	// respond
+	w.Header().Set("Location", fmt.Sprintf("/services/%s/instances/%s", serviceId, instance.ID))
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(http.StatusCreated)
 	if _, err := w.Write(resp); err != nil {
 		slog.Debug("failed to write response", "err", err)
@@ -88,8 +88,26 @@ func (s *server) registerInstance(w http.ResponseWriter, req *http.Request) {
 }
 
 func (s *server) getServiceById(w http.ResponseWriter, req *http.Request) {
-	// TODO
-	http.Error(w, "not implemented yet", http.StatusInternalServerError)
+	serviceId := req.PathValue("serviceId")
+	service, ok := s.registry.lookup(serviceId)
+	if !ok {
+		http.Error(w, "service not found", http.StatusNotFound)
+		return
+	}
+
+	resp, err := json.Marshal(service)
+	if err != nil {
+		slog.Error("failed to marshal response", "err", err)
+		http.Error(w, "internal server error", http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if _, err := w.Write(resp); err != nil {
+		slog.Debug("failed to write response", "err", err)
+	}
+
 }
 
 func (s *server) getServices(w http.ResponseWriter, req *http.Request) {
