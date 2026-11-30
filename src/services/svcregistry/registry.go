@@ -157,22 +157,22 @@ func (r *Registry) deregister(serviceId string, instanceId uuid.UUID) (svc.Insta
 
 // updates the last signal from a service instance
 // if a service has de-registered (Status == svc.Down) it must re-register. A heartbeat will be rejected
-func (r *Registry) renewLease(serviceId string, instanceId uuid.UUID) error {
+func (r *Registry) renewLease(serviceId string, instanceId uuid.UUID) (svc.Instance, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
 	if service, ok := r.services[serviceId]; ok {
 		if instance, ok := service.instances[instanceId]; ok {
 			if instance.info.Status == svc.Down {
-				return ErrInstanceDown
+				return instance.info, ErrInstanceDown
 			}
 			instance.lastSeen = time.Now()
 			service.instances[instanceId] = instance
-			return nil
+			return instance.info, nil
 		}
-		return ErrInstanceNotFound
+		return svc.Instance{}, ErrInstanceNotFound
 	}
-	return ErrServiceNotFound
+	return svc.Instance{}, ErrServiceNotFound
 }
 
 func (r *Registry) cleanup() {

@@ -124,7 +124,7 @@ func TestRegisterSameAddressReplacesInstance(t *testing.T) {
 		}
 	}
 	// a heartbeat with the replaced ID gets "not found", so its sender would register again
-	if err := r.renewLease("video-receiver", first.ID); !errors.Is(err, ErrInstanceNotFound) {
+	if _, err := r.renewLease("video-receiver", first.ID); !errors.Is(err, ErrInstanceNotFound) {
 		t.Errorf("renewLease with the replaced ID: error = %v, want %v", err, ErrInstanceNotFound)
 	}
 }
@@ -429,7 +429,7 @@ func TestRenewLeaseErrors(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := r.renewLease(tt.serviceId, tt.instanceId)
+			_, err := r.renewLease(tt.serviceId, tt.instanceId)
 
 			if !errors.Is(err, tt.wantErr) {
 				t.Errorf("error = %v, want %v", err, tt.wantErr)
@@ -445,8 +445,12 @@ func TestRenewLeaseUpdatesLastSeen(t *testing.T) {
 		startTime := r.services["video-receiver"].instances[instance.ID].startTime
 
 		time.Sleep(svc.HEARTBEAT_INTERVAL)
-		if err := r.renewLease("video-receiver", instance.ID); err != nil {
+		renewed, err := r.renewLease("video-receiver", instance.ID)
+		if err != nil {
 			t.Fatalf("renewLease failed: %v", err)
+		}
+		if renewed != instance {
+			t.Errorf("renewLease returned %+v, want %+v", renewed, instance)
 		}
 
 		record := r.services["video-receiver"].instances[instance.ID]
@@ -473,7 +477,7 @@ func TestRenewLeaseRejectsDownInstance(t *testing.T) {
 
 		// a heartbeat that lands after deregister but before cleanup removes the instance
 		time.Sleep(svc.HEARTBEAT_INTERVAL)
-		err := r.renewLease("video-receiver", instance.ID)
+		_, err := r.renewLease("video-receiver", instance.ID)
 
 		if !errors.Is(err, ErrInstanceDown) {
 			t.Errorf("error = %v, want %v", err, ErrInstanceDown)
@@ -538,7 +542,7 @@ func TestCleanupKeepsInstanceWithRenewedLease(t *testing.T) {
 		for elapsed := time.Duration(0); elapsed < 3*svc.TTL; elapsed += svc.HEARTBEAT_INTERVAL {
 			time.Sleep(svc.HEARTBEAT_INTERVAL)
 			r.cleanup()
-			if err := r.renewLease("video-receiver", instance.ID); err != nil {
+			if _, err := r.renewLease("video-receiver", instance.ID); err != nil {
 				t.Fatalf("renewLease after %v failed: %v", elapsed+svc.HEARTBEAT_INTERVAL, err)
 			}
 		}
@@ -620,7 +624,7 @@ func TestMonitorExpiresInstanceThatStopsHeartbeating(t *testing.T) {
 		time.Sleep(REGISTRY_UPDATE_LOOP / 2)
 		for range 5 {
 			time.Sleep(svc.HEARTBEAT_INTERVAL)
-			if err := r.renewLease("video-receiver", instance.ID); err != nil {
+			if _, err := r.renewLease("video-receiver", instance.ID); err != nil {
 				t.Fatalf("heartbeat rejected while the instance should be alive: %v", err)
 			}
 		}
@@ -630,7 +634,7 @@ func TestMonitorExpiresInstanceThatStopsHeartbeating(t *testing.T) {
 		if _, ok := r.lookup("video-receiver"); ok {
 			t.Error("instance still registered after missing heartbeats for longer than TTL")
 		}
-		if err := r.renewLease("video-receiver", instance.ID); err == nil {
+		if _, err := r.renewLease("video-receiver", instance.ID); err == nil {
 			t.Error("heartbeat from an expired instance was accepted, want an error so it re-registers")
 		}
 	})
@@ -675,7 +679,7 @@ func TestConcurrentAccess(t *testing.T) {
 					t.Errorf("register failed: %v", err)
 					return
 				}
-				if err := r.renewLease("video-receiver", anchor.ID); err != nil {
+				if _, err := r.renewLease("video-receiver", anchor.ID); err != nil {
 					t.Errorf("renewLease failed: %v", err)
 				}
 				r.lookup("video-receiver")

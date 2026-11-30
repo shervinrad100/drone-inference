@@ -9,6 +9,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 	"uuid"
 )
 
@@ -321,10 +323,10 @@ func TestDeregisterInstance(t *testing.T) {
 	}
 
 	// only the instance that left loses its lease: it must register again, the other carries on
-	if err := s.registry.renewLease(testServiceName, leaving.ID); err == nil {
+	if _, err := s.registry.renewLease(testServiceName, leaving.ID); err == nil {
 		t.Errorf("heartbeat accepted for a deregistered instance: %v", leaving)
 	}
-	if err := s.registry.renewLease(testServiceName, staying.ID); err != nil {
+	if _, err := s.registry.renewLease(testServiceName, staying.ID); err != nil {
 		t.Errorf("heartbeat rejected for an instance that didn't deregister: %v", err)
 	}
 }
@@ -391,6 +393,160 @@ func TestDeregisterInstanceWithBadRequest(t *testing.T) {
 			req := httptest.NewRequest(
 				http.MethodDelete,
 				fmt.Sprintf("/services/video-receiver/instances/%s", tt.instanceId),
+				nil,
+			)
+			w := httptest.NewRecorder()
+
+			s.routes().ServeHTTP(w, req)
+
+			// check status code
+			expectedCode := http.StatusBadRequest
+			if w.Code != expectedCode {
+				t.Errorf("bad response code, expected: %v but got %v\nbody: %s\n",
+					expectedCode, w.Code, w.Body.String())
+			}
+		})
+	}
+}
+
+func TestRenewLease(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := &server{registry: newRegistry()}
+		testServiceName := "video-receiver"
+		instance, err := s.registry.register(testServiceName, "0.0.0.1:8080")
+		if err != nil {
+			t.Fatalf("failed to register video-receiver: %v", err)
+		}
+
+		// one heartbeat interval later, the instance sends its heartbeat
+		time.Sleep(svc.HEARTBEAT_INTERVAL)
+		req := httptest.NewRequest(
+			http.MethodPut,
+			fmt.Sprintf("/services/%s/instances/%s/lease", testServiceName, instance.ID),
+			nil,
+		)
+		w := httptest.NewRecorder()
+
+		// make the call
+		s.routes().ServeHTTP(w, req)
+
+		// check status code
+		expectedCode := http.StatusOK
+		if w.Code != expectedCode {
+			t.Fatalf("bad response code, expected: %v but got %v\nbody: %s\n",
+				expectedCode, w.Code, w.Body.String())
+		}
+
+		if got := w.Header().Get("Content-Type"); got != "application/json" {
+			t.Errorf("bad content type, expected: application/json but got %q", got)
+		}
+
+		// check the response shape: the same instance, still live
+		var resp svc.Instance
+		if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
+			t.Fatalf("failed to unmarshal response into an Instance: %v", err)
+		}
+		if resp != instance {
+			t.Errorf("bad instance, expected: %v but got %v", instance, resp)
+		}
+
+		// check the lease was renewed, not just answered
+		record := s.registry.services[testServiceName].instances[instance.ID]
+		if now := time.Now(); !record.lastSeen.Equal(now) {
+			t.Errorf("lastSeen = %v, want %v", record.lastSeen, now)
+		}
+	})
+}
+
+func TestRenewLeaseDownInstance(t *testing.T) {
+	s := &server{registry: newRegistry()}
+	instance, err := s.registry.register("video-receiver", "0.0.0.1:8080")
+	if err != nil {
+		t.Fatalf("failed to register video-receiver: %v", err)
+	}
+	if _, err := s.registry.deregister("video-receiver", instance.ID); err != nil {
+		t.Fatalf("failed to deregister video-receiver: %v", err)
+	}
+
+	req := httptest.NewRequest(
+		http.MethodPut,
+		fmt.Sprintf("/services/video-receiver/instances/%s/lease", instance.ID),
+		nil,
+	)
+	w := httptest.NewRecorder()
+
+	s.routes().ServeHTTP(w, req)
+
+	// a deregistered instance is told apart from one the registry has forgotten (404)
+	expectedCode := http.StatusConflict
+	if w.Code != expectedCode {
+		t.Errorf("bad response code, expected: %v but got %v\nbody: %s\n",
+			expectedCode, w.Code, w.Body.String())
+	}
+}
+
+func TestRenewLeaseNotFound(t *testing.T) {
+	// set up server with two services, so each lookup has something to miss
+	s := &server{registry: newRegistry()}
+	receiver, err := s.registry.register("video-receiver", "0.0.0.1:8080")
+	if err != nil {
+		t.Fatalf("failed to register video-receiver: %v", err)
+	}
+	if _, err := s.registry.register("video-store", "0.0.0.3:8081"); err != nil {
+		t.Fatalf("failed to register video-store: %v", err)
+	}
+
+	tests := []struct {
+		name       string
+		serviceId  string
+		instanceId uuid.UUID
+	}{
+		{"unregistered service", "inference-receiver", receiver.ID},
+		{"unknown instance", "video-receiver", uuid.New()},
+		{"instance of another service", "video-store", receiver.ID},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req := httptest.NewRequest(
+				http.MethodPut,
+				fmt.Sprintf("/services/%s/instances/%s/lease", tt.serviceId, tt.instanceId),
+				nil,
+			)
+			w := httptest.NewRecorder()
+
+			s.routes().ServeHTTP(w, req)
+
+			// check status code
+			expectedCode := http.StatusNotFound
+			if w.Code != expectedCode {
+				t.Errorf("bad response code, expected: %v but got %v\nbody: %s\n",
+					expectedCode, w.Code, w.Body.String())
+			}
+		})
+	}
+}
+
+func TestRenewLeaseWithBadRequest(t *testing.T) {
+	tests := []struct {
+		name       string
+		instanceId string
+	}{
+		{"not a uuid", "not-a-uuid"},
+		{"truncated uuid", "f81d4fae-7dec"},
+	}
+
+	// set up server with the service registered, so only the bad ID can fail the request
+	s := &server{registry: newRegistry()}
+	if _, err := s.registry.register("video-receiver", "0.0.0.1:8080"); err != nil {
+		t.Fatalf("failed to register video-receiver: %v", err)
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req := httptest.NewRequest(
+				http.MethodPut,
+				fmt.Sprintf("/services/video-receiver/instances/%s/lease", tt.instanceId),
 				nil,
 			)
 			w := httptest.NewRecorder()
