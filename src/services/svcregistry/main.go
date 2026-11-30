@@ -14,6 +14,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"uuid"
 )
 
 // TODO let's make service registration a command line tool that creates services and registers them automatically
@@ -130,8 +131,38 @@ func (s *server) getServices(w http.ResponseWriter, req *http.Request) {
 }
 
 func (s *server) deregisterInstance(w http.ResponseWriter, req *http.Request) {
-	// TODO
-	http.Error(w, "not implemented yet", http.StatusInternalServerError)
+	serviceId := req.PathValue("serviceId")
+	instanceId, err := uuid.Parse(req.PathValue("instanceId"))
+	if err != nil {
+		slog.Error("failed to unmarshal request instanceId", "err", err)
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+
+	instance, err := s.registry.deregister(serviceId, instanceId)
+	if err != nil {
+		if errors.Is(err, ErrInstanceNotFound) || errors.Is(err, ErrServiceNotFound) {
+			http.Error(w, "service or instance not found", http.StatusNotFound)
+			return
+		}
+		slog.Error("failed to deregister instance", "err", err)
+		http.Error(w, "internal server error", http.StatusInternalServerError)
+		return
+	}
+
+	resp, err := json.Marshal(instance)
+	if err != nil {
+		slog.Error("failed to marshal response", "err", err)
+		http.Error(w, "internal server error", http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if _, err := w.Write(resp); err != nil {
+		slog.Debug("failed to write response", "err", err)
+	}
+
 }
 
 func (s *server) renewLease(w http.ResponseWriter, req *http.Request) {
