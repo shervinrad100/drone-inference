@@ -1,6 +1,15 @@
 name: drone-inference
 
 services:
+  &registry svcregistry:
+    build:
+      context: ./src
+      dockerfile: ./services/svcregistry/Dockerfile
+    environment:
+      LOG_LEVEL: WARN
+      OTEL_SERVICE_NAME: *registry
+      ADVERTISE_IP: *registry
+
   video-store:
     build:
       context: ./src
