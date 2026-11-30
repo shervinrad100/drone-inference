@@ -45,13 +45,16 @@ func TestRegisterInstance(t *testing.T) {
 	}
 
 	// check the response shape
-	var resp svc.Instance
+	var resp svc.RegisterInstanceResponse
 	if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
-		t.Fatalf("failed to unmarshal response into an Instance: %v", err)
+		t.Fatalf("failed to unmarshal response into a RegisterInstanceResponse: %v", err)
 	}
 
-	if resp.Address == "" {
-		t.Errorf("failed to create the instance, instance: %v", resp)
+	if resp.Instance.Address != testAddress {
+		t.Errorf("failed to create the instance, instance: %v", resp.Instance)
+	}
+	if want := int64(TTL / time.Second); resp.LeaseDurationSeconds != want {
+		t.Errorf("bad lease duration, expected: %d but got %d", want, resp.LeaseDurationSeconds)
 	}
 
 }
@@ -419,7 +422,7 @@ func TestRenewLease(t *testing.T) {
 		}
 
 		// one heartbeat interval later, the instance sends its heartbeat
-		time.Sleep(svc.HEARTBEAT_INTERVAL)
+		time.Sleep(HEARTBEAT_INTERVAL)
 		req := httptest.NewRequest(
 			http.MethodPut,
 			fmt.Sprintf("/services/%s/instances/%s/lease", testServiceName, instance.ID),
@@ -441,13 +444,16 @@ func TestRenewLease(t *testing.T) {
 			t.Errorf("bad content type, expected: application/json but got %q", got)
 		}
 
-		// check the response shape: the same instance, still live
-		var resp svc.Instance
+		// check the response shape: the same instance, still live, with a fresh lease
+		var resp svc.RegisterInstanceResponse
 		if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
-			t.Fatalf("failed to unmarshal response into an Instance: %v", err)
+			t.Fatalf("failed to unmarshal response into a RegisterInstanceResponse: %v", err)
 		}
-		if resp != instance {
-			t.Errorf("bad instance, expected: %v but got %v", instance, resp)
+		if resp.Instance != instance {
+			t.Errorf("bad instance, expected: %v but got %v", instance, resp.Instance)
+		}
+		if want := int64(TTL / time.Second); resp.LeaseDurationSeconds != want {
+			t.Errorf("bad lease duration, expected: %d but got %d", want, resp.LeaseDurationSeconds)
 		}
 
 		// check the lease was renewed, not just answered

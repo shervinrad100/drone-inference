@@ -71,7 +71,11 @@ func (s *server) registerInstance(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	resp, err := json.Marshal(instance)
+	registerInstanceResponse := svc.RegisterInstanceResponse{
+		Instance:             instance,
+		LeaseDurationSeconds: int64(TTL / time.Second),
+	}
+	resp, err := json.Marshal(registerInstanceResponse)
 	if err != nil {
 		slog.Error("failed to marshal response", "err", err)
 		http.Error(w, "internal server error", http.StatusInternalServerError)
@@ -188,7 +192,11 @@ func (s *server) renewLease(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	resp, err := json.Marshal(instance)
+	registerInstanceResponse := svc.RegisterInstanceResponse{
+		Instance:             instance,
+		LeaseDurationSeconds: int64(TTL / time.Second),
+	}
+	resp, err := json.Marshal(registerInstanceResponse)
 	if err != nil {
 		slog.Error("failed to marshal response", "err", err)
 		http.Error(w, "internal server error", http.StatusInternalServerError)

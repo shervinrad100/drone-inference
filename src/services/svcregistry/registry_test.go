@@ -444,7 +444,7 @@ func TestRenewLeaseUpdatesLastSeen(t *testing.T) {
 		instance := mustRegister(t, &r, "video-receiver", "10.0.0.1:8080")
 		startTime := r.services["video-receiver"].instances[instance.ID].startTime
 
-		time.Sleep(svc.HEARTBEAT_INTERVAL)
+		time.Sleep(HEARTBEAT_INTERVAL)
 		renewed, err := r.renewLease("video-receiver", instance.ID)
 		if err != nil {
 			t.Fatalf("renewLease failed: %v", err)
@@ -476,7 +476,7 @@ func TestRenewLeaseRejectsDownInstance(t *testing.T) {
 		lastSeen := r.services["video-receiver"].instances[instance.ID].lastSeen
 
 		// a heartbeat that lands after deregister but before cleanup removes the instance
-		time.Sleep(svc.HEARTBEAT_INTERVAL)
+		time.Sleep(HEARTBEAT_INTERVAL)
 		_, err := r.renewLease("video-receiver", instance.ID)
 
 		if !errors.Is(err, ErrInstanceDown) {
@@ -500,7 +500,7 @@ func TestCleanupTTLBoundary(t *testing.T) {
 		r := newRegistry()
 		instance := mustRegister(t, &r, "video-receiver", "10.0.0.1:8080")
 
-		time.Sleep(svc.TTL)
+		time.Sleep(TTL)
 		r.cleanup()
 		if _, ok := lookupInstance(&r, "video-receiver", instance.ID); !ok {
 			t.Fatal("instance removed at exactly TTL, want it kept until TTL is exceeded")
@@ -518,9 +518,9 @@ func TestCleanupRemovesOnlyExpiredInstances(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newRegistry()
 		old := mustRegister(t, &r, "video-receiver", "10.0.0.1:8080")
-		time.Sleep(svc.TTL / 2)
+		time.Sleep(TTL / 2)
 		fresh := mustRegister(t, &r, "video-receiver", "10.0.0.2:8080")
-		time.Sleep(svc.TTL/2 + time.Nanosecond)
+		time.Sleep(TTL/2 + time.Nanosecond)
 
 		r.cleanup()
 
@@ -539,11 +539,11 @@ func TestCleanupKeepsInstanceWithRenewedLease(t *testing.T) {
 		instance := mustRegister(t, &r, "video-receiver", "10.0.0.1:8080")
 
 		// heartbeat for several TTLs; the instance must never be removed
-		for elapsed := time.Duration(0); elapsed < 3*svc.TTL; elapsed += svc.HEARTBEAT_INTERVAL {
-			time.Sleep(svc.HEARTBEAT_INTERVAL)
+		for elapsed := time.Duration(0); elapsed < 3*TTL; elapsed += HEARTBEAT_INTERVAL {
+			time.Sleep(HEARTBEAT_INTERVAL)
 			r.cleanup()
 			if _, err := r.renewLease("video-receiver", instance.ID); err != nil {
-				t.Fatalf("renewLease after %v failed: %v", elapsed+svc.HEARTBEAT_INTERVAL, err)
+				t.Fatalf("renewLease after %v failed: %v", elapsed+HEARTBEAT_INTERVAL, err)
 			}
 		}
 	})
@@ -623,14 +623,14 @@ func TestMonitorExpiresInstanceThatStopsHeartbeating(t *testing.T) {
 
 		time.Sleep(REGISTRY_UPDATE_LOOP / 2)
 		for range 5 {
-			time.Sleep(svc.HEARTBEAT_INTERVAL)
+			time.Sleep(HEARTBEAT_INTERVAL)
 			if _, err := r.renewLease("video-receiver", instance.ID); err != nil {
 				t.Fatalf("heartbeat rejected while the instance should be alive: %v", err)
 			}
 		}
 
 		// stop heartbeating; give the monitor TTL plus a couple of ticks to notice
-		time.Sleep(svc.TTL + 2*REGISTRY_UPDATE_LOOP)
+		time.Sleep(TTL + 2*REGISTRY_UPDATE_LOOP)
 		if _, ok := r.lookup("video-receiver"); ok {
 			t.Error("instance still registered after missing heartbeats for longer than TTL")
 		}

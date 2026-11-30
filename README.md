@@ -181,7 +181,7 @@ conventions, are documented here.
 src/
 ├── internal/                packages the services share
 │   ├── platform/            NewLogger(): the JSON logger every service uses
-│   ├── svc/                 registry types and client, timings, and the service-name check
+│   ├── svc/                 registry API types and client, and the service-name check
 │   ├── video/               the frame protocol
 │   └── ...                  other packages I decide to add in the future
 └── services/                one program each, with its own Dockerfile and README

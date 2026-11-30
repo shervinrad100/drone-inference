@@ -13,6 +13,8 @@ import (
 
 const (
 	REGISTRY_UPDATE_LOOP = 1 * time.Second
+	HEARTBEAT_INTERVAL   = 3 * time.Second
+	TTL                  = 3*HEARTBEAT_INTERVAL + 1*time.Second
 )
 
 var (
@@ -181,7 +183,7 @@ func (r *Registry) cleanup() {
 
 	for serviceId, service := range r.services {
 		for instanceId, instance := range service.instances {
-			if time.Since(instance.lastSeen) > svc.TTL {
+			if time.Since(instance.lastSeen) > TTL {
 				// service is offline
 				delete(service.instances, instanceId)
 				slog.Info("instance removed - TTL exceeded", "serviceId", serviceId, "instance", instance.info)

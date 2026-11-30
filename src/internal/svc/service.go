@@ -4,18 +4,12 @@ import (
 	"fmt"
 	"os"
 	"regexp"
-	"time"
 	"uuid"
 )
 
 // TODO if heartbeat returns server error that means registry is down. Need to re-register? continue with heartbeat with backoff or steady retry?
 // TODO "instance not found": the reaper removed it, so register again (HTTP 404).
 // TODO Registry unreachable or a 5xx error: keep the same ID and retry with backoff.
-
-const (
-	HEARTBEAT_INTERVAL = 3 * time.Second
-	TTL                = 3*HEARTBEAT_INTERVAL + 1*time.Second
-)
 
 type Status string
 
@@ -70,6 +64,11 @@ func Heartbeat(serviceId string, instanceId uuid.UUID) {
 
 type RegisterInstanceRequest struct {
 	Address string `json:"address"`
+}
+
+type RegisterInstanceResponse struct {
+	Instance             Instance `json:"instance"`
+	LeaseDurationSeconds int64    `json:"lease_duration_seconds"`
 }
 
 var serviceNameRe = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
