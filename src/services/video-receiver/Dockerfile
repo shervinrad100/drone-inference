@@ -13,4 +13,4 @@ RUN CGO_ENABLED=0 GOOS=linux go build -o main ./services/video-receiver
 FROM alpine:latest
 WORKDIR /root/
 COPY --from=builder /app/main .
-ENTRYPOINT ["./main"]
+ENTRYPOINT ["/bin/sh", "-c", "export ADVERTISE_IP=$(hostname -i); exec ./main \"$@\"", "main"]

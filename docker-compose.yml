@@ -1,3 +1,5 @@
+# TODO migrate to k8
+
 name: drone-inference
 
 services:
@@ -8,49 +10,51 @@ services:
     environment:
       LOG_LEVEL: WARN
       OTEL_SERVICE_NAME: *registry
-      ADVERTISE_IP: *registry
 
-  video-store:
+  &video-store video-store:
     build:
       context: ./src
       dockerfile: ./services/video-store/Dockerfile
-    ports:
-      - "8081:8081"
+    depends_on:
+      - *registry
     environment:
-      - LOG_LEVEL=WARN
-      - OTEL_SERVICE_NAME=video-store
+      LOG_LEVEL: WARN
+      OTEL_SERVICE_NAME: *video-store
+      REGISTRY_URL: http://svcregistry:8080
     
-  inference-receiver:
+  &inference-receiver inference-receiver:
     build:
       context: ./src
       dockerfile: ./services/inference-receiver/Dockerfile
-    ports:
-      - "8082:8082"
+    depends_on:
+      - *registry
     environment:
-      - LOG_LEVEL=WARN
-      - OTEL_SERVICE_NAME=inference-receiver
-    command: ["-port", "8082"]
+      LOG_LEVEL: WARN
+      OTEL_SERVICE_NAME: *inference-receiver
+      REGISTRY_URL: http://svcregistry:8080
+      LISTEN_PORT: 8080
     
-  video-receiver:
+  &video-receiver video-receiver:
     build: 
       context: ./src
       dockerfile: ./services/video-receiver/Dockerfile
     depends_on:
-      - video-store
-      - inference-receiver
-    ports:
-      - "8080:8080"
+      - *registry
+      - *video-store
+      - *inference-receiver
     environment:
-      - LOG_LEVEL=DEBUG
-      - OTEL_SERVICE_NAME=video-receiver
-    command: ["-port", "8080"]
+      LOG_LEVEL: DEBUG
+      OTEL_SERVICE_NAME: *video-receiver
+      REGISTRY_URL: http://svcregistry:8080
+      LISTEN_PORT: 8080
   
-  video-feed:
+  video-feed: # TODO put this on another network
     build: 
       context: ./src
       dockerfile: ./services/video-feed/Dockerfile
-    depends_on:
-      - video-receiver
+    depends_on: # TODO remove dependency and handle connection in drone
+      - *video-receiver
     environment:
-      - LOG_LEVEL=DEBUG
+      LOG_LEVEL: DEBUG
+    # Set up proxy/DNS on static IP which forwards to registry to get address of video-receiver
     command: ["-ip", "video-receiver", "-port", "8080"]

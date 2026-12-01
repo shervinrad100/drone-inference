@@ -4,7 +4,6 @@ import (
 	"drone-inference/src/internal/platform"
 	"drone-inference/src/internal/svc"
 	"drone-inference/src/internal/video"
-	"flag"
 	"log/slog"
 	"os"
 
@@ -36,9 +35,12 @@ func main() {
 	slog.SetDefault(logger)
 
 	// Start new TCP server
-	portArg := flag.String("port", "", "Port number to listen on")
-	flag.Parse()
-	address := fmt.Sprintf(":%s", *portArg)
+	port := os.Getenv("LISTEN_PORT")
+	if port == "" {
+		logger.Error("this service needs a port: LISTEN_PORT is not set")
+		os.Exit(1)
+	}
+	address := fmt.Sprintf(":%s", port)
 
 	listener, err := net.Listen("tcp", address)
 	if err != nil {

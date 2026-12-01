@@ -11,9 +11,9 @@ Runs the ML model on each frame and passes detections to the decision model.
 
 ## Running it
 
-| Flag | What it sets | Default | In compose |
+| Env var | What it sets | Default | In compose |
 |---|---|---|---|
-| `-port` | The port to listen on | `8080` | `8082` |
+| `LISTEN_PORT` | The port to listen on | none: without it the service exits at startup | `8080` |
 
 `LOG_LEVEL` sets the log level (compose: `WARN`). `OTEL_SERVICE_NAME` sets `service.name` on its log
 lines (compose: `inference-receiver`). It's required: without a valid name the service exits at
@@ -35,6 +35,5 @@ connection, and `MachineLearningModel` stands in for the model.
   [what to build](../../../README.md#what-to-build)) and log the start and end of inference with the
   frame ID.
 - [ ] Produce a detection result for the decision model.
-- [ ] `-port` defaults to `8080`, but video-receiver has no default. Make the two consistent.
 - [ ] Graceful shutdown: stop the accept loop with a `context.Context` from `signal.NotifyContext`.
 - [ ] Constants are `SCREAMING_CASE`, and Go uses `MixedCaps`.

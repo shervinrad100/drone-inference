@@ -33,9 +33,9 @@ Limits:
 
 ## Running it
 
-| Flag | What it sets | Default | In compose |
+| Env var | What it sets | Default | In compose |
 |---|---|---|---|
-| `-port` | The port to listen on | none: without it the OS picks a random free port | `8080` |
+| `LISTEN_PORT` | The port to listen on | none: without it the service exits at startup | `8080` |
 
 `LOG_LEVEL` sets the log level (compose: `DEBUG`). `OTEL_SERVICE_NAME` sets `service.name` on its log
 lines (compose: `video-receiver`). It's required: without a valid name the service exits at startup.
