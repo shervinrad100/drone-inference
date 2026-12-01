@@ -26,6 +26,7 @@ services:
     build:
       context: ./src
       dockerfile: ./services/inference-receiver/Dockerfile
+    restart: on-failure # exits when it can't register or loses its registration
     depends_on:
       - *registry
     environment:
@@ -38,6 +39,7 @@ services:
     build: 
       context: ./src
       dockerfile: ./services/video-receiver/Dockerfile
+    restart: on-failure # exits when it can't register or loses its registration
     depends_on:
       - *registry
       - *video-store
@@ -56,5 +58,5 @@ services:
       - *video-receiver
     environment:
       LOG_LEVEL: DEBUG
-    # Set up proxy/DNS on static IP which forwards to registry to get address of video-receiver
+    # TODO Set up proxy/DNS on static IP which forwards to registry to get address of video-receiver
     command: ["-ip", "video-receiver", "-port", "8080"]

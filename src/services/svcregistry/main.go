@@ -116,8 +116,6 @@ func (s *server) getServiceById(w http.ResponseWriter, req *http.Request) {
 }
 
 func (s *server) getServices(w http.ResponseWriter, req *http.Request) {
-	// TODO should I be testing the reqeuest to make sure it's safe?
-
 	services := s.registry.list()
 	resp, err := json.Marshal(services)
 	if err != nil {
@@ -220,9 +218,6 @@ func run() error {
 	wg.Go(func() { app.registry.monitor(ctx) })
 
 	// set up http server
-	// TODO specify which port ListenAndServe listens on. read from env var
-	// TODO http server has no timeouts so clients can hold cons open indefinitely
-	// TODO http.maxBytesReader
 	srv := &http.Server{
 		Addr:              ":8080", // TODO what address should this run on?
 		Handler:           app.routes(),

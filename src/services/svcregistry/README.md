@@ -10,7 +10,7 @@ directly, so the registry stays off the data path.
 |---|---|---|
 | Registry logic | `registry.go` | Done and tested |
 | HTTP server | `main.go` | All five endpoints work and are tested. It shuts down gracefully |
-| Client (`RegisterService`, `Heartbeat`) | [`internal/svc`](../../internal/svc/service.go) | Written, but untested and not called by any service yet. They reach the registry at `REGISTRY_URL` (compose: `http://svcregistry:8080`) and register `ADVERTISE_IP:LISTEN_PORT`. Each Dockerfile's `ENTRYPOINT` sets `ADVERTISE_IP` to the container's IP with `hostname -i`, and `LISTEN_PORT` is the port the service listens on. The request and response types, `RegisterInstanceRequest` and `RegisterInstanceResponse`, live there so the server and client share them |
+| Client (`RegisterService`, `Heartbeat`, `KeepRegistered`) | [`internal/svc`](../../internal/svc/service.go) | inference-receiver and video-receiver register once they're listening, then run `KeepRegistered` in a goroutine to keep the lease alive. No tests yet. They reach the registry at `REGISTRY_URL` (compose: `http://svcregistry:8080`) and register `ADVERTISE_IP:LISTEN_PORT`. Each Dockerfile's `ENTRYPOINT` sets `ADVERTISE_IP` to the container's IP with `hostname -i`, and `LISTEN_PORT` is the port the service listens on. The request and response types, `RegisterInstanceRequest` and `RegisterInstanceResponse`, live there so the server and client share them |
 | Deployment | `Dockerfile` | The `svcregistry` service in `docker-compose.yml`, on port 8080 inside the compose network |
 
 ## How the registry works
@@ -116,16 +116,23 @@ go test -tags performance -run 'Memory|Stall' -bench . -benchmem -v ./services/s
   depends on it.
 - [ ] Read the port from an env var instead of hardcoding `:8080`.
 - [ ] Remove the stale TODOs in `run()`: the server has timeouts, and register caps the body size.
-- [ ] Client in `internal/svc`: `RegisterService` and `Heartbeat`.
-  - Heartbeat at a fraction of `lease_duration_seconds`, read from each register and heartbeat
+- [ ] Client in `internal/svc`, the rest. `KeepRegistered` already does this:
+  - It heartbeats at a quarter of `lease_duration_seconds`, read from each register and heartbeat
     response. TTL/4 (2.5 s) keeps the 1 s of slack the TTL was built with; TTL/3 doesn't.
   - Heartbeat 404 (the registry restarted, or the reaper removed the instance): register again.
   - Heartbeat 409 (the instance was deregistered): stop heartbeating, and don't register again.
     It's usually the service's own deregister racing its heartbeat loop, and registering again would
     bring a dying process back as Live for up to a TTL.
-  - Unreachable or a 5xx: keep the same ID and retry with backoff.
+  - Unreachable or a 5xx: keep the same ID and retry at the next heartbeat. After a whole lease
+    without a renewal the registration is gone, so the service exits and Docker restarts it
+    (`restart: on-failure`). It also exits if it can't register at startup. Decided 2026-12-01:
+    exit, rather than keep serving unregistered. The cost: a registry outage longer than a lease
+    restarts video-receiver, which drops the drone's connection (see video-feed's open work).
+
+  Still to do:
+  - Tests for `internal/svc`. It has none; the behaviour above was checked by hand in compose.
   - On shutdown, stop the heartbeat loop before deregistering. A 2xx or a 404 from deregister both
-    mean done.
+    mean done. Needs a `Deregister` client and graceful shutdown in each service.
   - The client caches the last registry it saw. Once registered, a service adds its instance ID to
     its log lines.
 - [ ] `lookup` and `list` return `down` instances until the next cleanup pass. Filter them out in

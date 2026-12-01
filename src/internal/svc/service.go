@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -54,6 +55,8 @@ var (
 	ErrServiceNameInvalid  = errors.New("invalid service name")
 	ErrHostAddressNotFound = errors.New("host address not found")
 	ErrHostAddressInvalid  = errors.New("invalid host address")
+	ErrInstanceNotFound    = errors.New("instance not found in registry")
+	ErrInstanceDown        = errors.New("instance was deregistered")
 )
 
 func ValidServiceName(name string) bool {
@@ -179,7 +182,7 @@ func RegisterService() (RegisterInstanceResponse, error) {
 }
 
 // Sends a request to registry to renew instance lease
-func Heartbeat(serviceId string, instanceId uuid.UUID) (RegisterInstanceResponse, error) {
+func heartbeat(serviceId string, instanceId uuid.UUID) (RegisterInstanceResponse, error) {
 	registryURL, err := RegistryURL()
 	if err != nil {
 		return RegisterInstanceResponse{}, err
@@ -202,7 +205,13 @@ func Heartbeat(serviceId string, instanceId uuid.UUID) (RegisterInstanceResponse
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode != http.StatusOK {
+	switch resp.StatusCode {
+	case http.StatusOK:
+	case http.StatusNotFound:
+		return RegisterInstanceResponse{}, ErrInstanceNotFound
+	case http.StatusConflict:
+		return RegisterInstanceResponse{}, ErrInstanceDown
+	default:
 		return RegisterInstanceResponse{}, fmt.Errorf("unexpected status code: %d", resp.StatusCode)
 	}
 
@@ -212,6 +221,44 @@ func Heartbeat(serviceId string, instanceId uuid.UUID) (RegisterInstanceResponse
 	}
 
 	return registerInstanceResponse, nil
+}
+
+func KeepAlive(registration RegisterInstanceResponse) error {
+	serviceId, err := ServiceName()
+	if err != nil {
+		return err
+	}
+
+	lastRenewed := time.Now()
+	for {
+		lease := time.Duration(registration.LeaseDurationSeconds) * time.Second
+		if lease <= 0 {
+			return fmt.Errorf("registry returned a lease of %v", lease)
+		}
+		time.Sleep(lease / 4)
+
+		renewed, err := heartbeat(serviceId, registration.Instance.ID)
+		switch {
+		case err == nil:
+			registration = renewed
+			lastRenewed = time.Now()
+
+		case errors.Is(err, ErrInstanceNotFound):
+			slog.Error("service instance not found", "service.id", serviceId, "service.instance.id", registration.Instance.ID)
+			return err
+
+		case errors.Is(err, ErrInstanceDown):
+			slog.Warn("instance was deregistered, stopping heartbeats", "service.instance.id", registration.Instance.ID)
+			return err
+
+		default:
+			sinceRenewal := time.Since(lastRenewed)
+			if sinceRenewal >= lease {
+				return fmt.Errorf("no lease renewal for %v: %w", sinceRenewal.Round(time.Millisecond), err)
+			}
+			slog.Warn("heartbeat failed, retrying", "service.instance.id", registration.Instance.ID, "err", err)
+		}
+	}
 }
 
 // TODO make sure each service then adds the serviceId to their logs
@@ -231,19 +278,7 @@ func Heartbeat(serviceId string, instanceId uuid.UUID) (RegisterInstanceResponse
 // 5. Parse path parameters strictly too. Run uuid.Parse(req.PathValue("instanceId")) and return 400 if it fails, before you touch the registry. From then on the registry only ever sees a uuid.UUID, never a raw string.
 // 6. Write responses in the right order. Set Content-Type: application/json before WriteHeader, because headers set afterwards are silently dropped. For register, return 201 with Location: /services/{id}/instances/{instanceId}.
 
-// 1. Run the registry in compose. This is small, and afterwards you can curl a live registry.
-// - A Dockerfile (it's # TODO now) and a compose service.
-// - Read the port from an env var instead of hardcoding :8080.
-// - Read OTEL_SERVICE_NAME with svc.ServiceName() and add service.name to the logger, like the other services.
-// - Remove the stale TODOs in run().
-
-// 2. Write the client in internal/svc: RegisterService and Heartbeat. Three decisions come first:
-// - Errors: plain text, or JSON? The client is about to parse them.
-// - Advertised address: where does a service get the address it registers? An env var, or Docker?
-// - My proposed rules: heartbeat at TTL/4, stop heartbeating on a 409, and stop the heartbeat loop before deregistering. Do you agree with them?
-
 // 3. Wire up the data path.
 // - inference-receiver and video-store register on startup.
 // - video-receiver looks them up and forwards the whole encoded frame.
 // - Before frames reach inference-receiver, fix its bug: it spins on any read error other than io.EOF.
-// - Decide the fan-out: does video-receiver push to both, or do they pull?
