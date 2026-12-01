@@ -5,7 +5,6 @@ import (
 	"drone-inference/src/internal/svc"
 	"errors"
 	"log/slog"
-	"net"
 	"sync"
 	"time"
 	"uuid"
@@ -66,7 +65,7 @@ func newRegistry() Registry {
 func (r *Registry) register(serviceId string, address string) (svc.Instance, error) {
 	// TODO accept description what if name matches but description doesn't?
 
-	if _, _, err := net.SplitHostPort(address); err != nil {
+	if !svc.ValidAddress(address) {
 		return svc.Instance{}, ErrInvalidAddress
 	}
 

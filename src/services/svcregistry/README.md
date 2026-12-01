@@ -10,12 +10,14 @@ directly, so the registry stays off the data path.
 |---|---|---|
 | Registry logic | `registry.go` | Done and tested |
 | HTTP server | `main.go` | All five endpoints work and are tested. It shuts down gracefully |
-| Client (`RegisterService`, `Heartbeat`) | [`internal/svc`](../../internal/svc/service.go) | Empty stubs. The request and response types, `RegisterInstanceRequest` and `RegisterInstanceResponse`, live there so the server and client share them |
-| Deployment | `Dockerfile` | `# TODO`; not in `docker-compose.yml` |
+| Client (`RegisterService`, `Heartbeat`) | [`internal/svc`](../../internal/svc/service.go) | Written, but untested and not called by any service yet. They reach the registry at `REGISTRY_URL` (compose: `http://svcregistry:8080`) and register `ADVERTISE_IP:LISTEN_PORT`. Each Dockerfile's `ENTRYPOINT` sets `ADVERTISE_IP` to the container's IP with `hostname -i`, and `LISTEN_PORT` is the port the service listens on. The request and response types, `RegisterInstanceRequest` and `RegisterInstanceResponse`, live there so the server and client share them |
+| Deployment | `Dockerfile` | The `svcregistry` service in `docker-compose.yml`, on port 8080 inside the compose network |
 
 ## How the registry works
 
-- `register` checks the address is `host:port` and the name passes `svc.ValidServiceName`
+- `register` checks the address is `ip:port` with `svc.ValidAddress`, the same rule the client
+  checks. Hostnames are rejected: replicas of one compose service share a DNS name, so they'd
+  register the same address and replace each other. It also checks the name passes `svc.ValidServiceName`
   (lowercase letters, digits and `-`, at most 63 characters, the same rule every service checks its
   own name against), then gives the instance a new UUID. If an instance of that service is already
   at the same address, it's replaced: an address only registers again after a restart, so the old
@@ -46,7 +48,7 @@ client can't hold a connection open forever.
 | `DELETE` | `/services/{serviceId}/instances/{instanceId}` | `deregister` | **200** with the instance, now `down` |
 | `PUT` | `/services/{serviceId}/instances/{instanceId}/lease` | `renewLease` (the heartbeat) | **200** with the instance and its lease |
 
-Register takes `{"address": "host:port"}`. The service name comes from the path, not the body.
+Register takes `{"address": "ip:port"}`. The service name comes from the path, not the body.
 Register and the heartbeat both answer with the instance and its lease:
 
 ```json
@@ -114,7 +116,6 @@ go test -tags performance -run 'Memory|Stall' -bench . -benchmem -v ./services/s
   depends on it.
 - [ ] Read the port from an env var instead of hardcoding `:8080`.
 - [ ] Remove the stale TODOs in `run()`: the server has timeouts, and register caps the body size.
-- [ ] A Dockerfile (it's `# TODO` now) and a compose service.
 - [ ] Client in `internal/svc`: `RegisterService` and `Heartbeat`.
   - Heartbeat at a fraction of `lease_duration_seconds`, read from each register and heartbeat
     response. TTL/4 (2.5 s) keeps the 1 s of slack the TTL was built with; TTL/3 doesn't.
@@ -127,7 +128,6 @@ go test -tags performance -run 'Memory|Stall' -bench . -benchmem -v ./services/s
     mean done.
   - The client caches the last registry it saw. Once registered, a service adds its instance ID to
     its log lines.
-- [ ] Where does a service's advertised address come from: Docker, or an env var?
 - [ ] `lookup` and `list` return `down` instances until the next cleanup pass. Filter them out in
   `snapshot` (which covers both), let clients skip them, or delete an instance on deregister instead
   of marking it `down`. Deleting it also removes `Status`, `ErrInstanceDown` and the 409.

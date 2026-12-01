@@ -1,9 +1,17 @@
 package svc
 
 import (
+	"bytes"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"net"
+	"net/http"
+	"net/url"
 	"os"
 	"regexp"
+	"strconv"
+	"time"
 	"uuid"
 )
 
@@ -18,6 +26,8 @@ const (
 	Down Status = "down"
 )
 
+var serviceNameRe = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
+
 type Instance struct {
 	ID      uuid.UUID `json:"id"`
 	Address string    `json:"address"`
@@ -30,28 +40,187 @@ type Service struct {
 	Instances   []Instance `json:"instances"`
 }
 
-// Sends a request to svc registry to register a new instance of a service
-func RegisterService(serviceId string) {
-	// TODO
-	// TODO make sure each service then adds the serviceId to their logs
-	// TODO do we need to get the address from docker?
-	// client caches latest registry when they start
+type RegisterInstanceRequest struct {
+	Address string `json:"address"`
+}
+
+type RegisterInstanceResponse struct {
+	Instance             Instance `json:"instance"`
+	LeaseDurationSeconds int64    `json:"lease_duration_seconds"`
+}
+
+var (
+	ErrServiceNameNotFound = errors.New("service name not found")
+	ErrServiceNameInvalid  = errors.New("invalid service name")
+	ErrHostAddressNotFound = errors.New("host address not found")
+	ErrHostAddressInvalid  = errors.New("invalid host address")
+)
+
+func ValidServiceName(name string) bool {
+	return len(name) <= 63 && serviceNameRe.MatchString(name)
+}
+
+func ServiceName() (string, error) {
+	serviceName := os.Getenv("OTEL_SERVICE_NAME")
+	if serviceName == "" {
+		return "", ErrServiceNameNotFound
+	}
+	if !ValidServiceName(serviceName) {
+		return "", fmt.Errorf("%w: %s", ErrServiceNameInvalid, serviceName)
+	}
+	return serviceName, nil
+}
+
+// ValidAddress reports whether address is ip:port. Hostnames are rejected: replicas of one compose
+// service share a DNS name, so they'd register the same address and replace each other.
+func ValidAddress(address string) bool {
+	host, port, err := net.SplitHostPort(address)
+	if err != nil {
+		return false
+	}
+	if ip := net.ParseIP(host); ip == nil {
+		return false
+	}
+
+	if p, err := strconv.Atoi(port); err != nil || p < 1 || p > 65535 {
+		return false
+	}
+	return true
+}
+
+// ContainerAddress returns the ip:port with validation
+func ContainerAddress() (string, error) {
+	ip := os.Getenv("ADVERTISE_IP")
+	if ip == "" {
+		return "", fmt.Errorf("%w: ADVERTISE_IP is not set", ErrHostAddressNotFound)
+	}
+	port := os.Getenv("LISTEN_PORT")
+	if port == "" {
+		return "", fmt.Errorf("%w: LISTEN_PORT is not set", ErrHostAddressNotFound)
+	}
+
+	address := net.JoinHostPort(ip, port)
+	if !ValidAddress(address) {
+		return "", fmt.Errorf("%w: %s", ErrHostAddressInvalid, address)
+	}
+	return address, nil
+}
+
+// RegistryURL returns the registry's base URL from REGISTRY_URL, e.g. http://svcregistry:8080
+func RegistryURL() (string, error) {
+	registryURL := os.Getenv("REGISTRY_URL")
+	if registryURL == "" {
+		return "", fmt.Errorf("%w: REGISTRY_URL is not set", ErrHostAddressNotFound)
+	}
+
+	parsedURL, err := url.Parse(registryURL)
+	if err != nil || parsedURL.Scheme == "" || parsedURL.Host == "" {
+		return "", fmt.Errorf("%w: REGISTRY_URL=%q, want scheme://host:port", ErrHostAddressInvalid, registryURL)
+	}
+	return registryURL, nil
+}
+
+// Sends a request to registry to register a new instance of a service
+func RegisterService() (RegisterInstanceResponse, error) {
+	serviceId, err := ServiceName()
+	if err != nil {
+		return RegisterInstanceResponse{}, err
+	}
+
+	address, err := ContainerAddress()
+	if err != nil {
+		return RegisterInstanceResponse{}, err
+	}
+
+	registryURL, err := RegistryURL()
+	if err != nil {
+		return RegisterInstanceResponse{}, err
+	}
+
+	client := &http.Client{
+		Timeout: 10 * time.Second,
+	}
+
+	endpoint, err := url.JoinPath(registryURL, "services", serviceId, "instances")
+	if err != nil {
+		return RegisterInstanceResponse{}, fmt.Errorf("failed to build register URL: %w", err)
+	}
+	registerInstanceReq := RegisterInstanceRequest{
+		Address: address,
+	}
+	body, err := json.Marshal(registerInstanceReq)
+	if err != nil {
+		return RegisterInstanceResponse{}, fmt.Errorf("failed to marshal request: %w", err)
+	}
+
+	req, err := http.NewRequest(http.MethodPost, endpoint, bytes.NewReader(body))
+	if err != nil {
+		return RegisterInstanceResponse{}, fmt.Errorf("failed to create request: %w", err)
+	}
+
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		return RegisterInstanceResponse{}, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusCreated {
+		return RegisterInstanceResponse{}, fmt.Errorf("unexpected status code: %d", resp.StatusCode)
+	}
+
+	var registerInstanceResponse RegisterInstanceResponse
+	if err := json.NewDecoder(resp.Body).Decode(&registerInstanceResponse); err != nil {
+		return RegisterInstanceResponse{}, fmt.Errorf("failed to unmarshal response: %w", err)
+	}
+
+	return registerInstanceResponse, nil
 
 }
 
-func Heartbeat(serviceId string, instanceId uuid.UUID) {
-	// TODO
+// Sends a request to registry to renew instance lease
+func Heartbeat(serviceId string, instanceId uuid.UUID) (RegisterInstanceResponse, error) {
+	registryURL, err := RegistryURL()
+	if err != nil {
+		return RegisterInstanceResponse{}, err
+	}
+	endpoint, err := url.JoinPath(registryURL, "services", serviceId, "instances", instanceId.String(), "lease")
+	if err != nil {
+		return RegisterInstanceResponse{}, fmt.Errorf("failed to build heartbeat URL: %w", err)
+	}
+	client := &http.Client{
+		Timeout: 10 * time.Second,
+	}
+	req, err := http.NewRequest(http.MethodPut, endpoint, nil)
+	if err != nil {
+		return RegisterInstanceResponse{}, err
+	}
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return RegisterInstanceResponse{}, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return RegisterInstanceResponse{}, fmt.Errorf("unexpected status code: %d", resp.StatusCode)
+	}
+
+	var registerInstanceResponse RegisterInstanceResponse
+	if err := json.NewDecoder(resp.Body).Decode(&registerInstanceResponse); err != nil {
+		return RegisterInstanceResponse{}, fmt.Errorf("failed to unmarshal response: %w", err)
+	}
+
+	return registerInstanceResponse, nil
 }
 
-// b) Put the request and response types in internal/svc, not in main.go. svc.RegisterService (the client) has to send exactly the same JSON body.
-// If the type lives in package main, the client can't import it, and a second copy will drift. svc.Instance and svc.Service are already in svc, so add RegisterRequest next to them. The path already carries the service ID, so the body should only hold what the path doesn't: address, and later description. If the name is in both, which one wins?
+// TODO make sure each service then adds the serviceId to their logs
 
 // c) Make errors part of the contract too. Write one function that maps errors to status codes:
 // - ErrServiceNotFound and ErrInstanceNotFound → 404.
-// - A bad address → 400. But register currently wraps the net error without a sentinel, so a handler can't tell bad input from any other failure. Add ErrInvalidAddress and return fmt.Errorf("%w: %w", ErrInvalidAddress, err).
+// - A bad address → 400. But register currently wraps the net error without a sentinel, so a handler can't tell bad input from any other failure. Add ErrInValidAddress and return fmt.Errorf("%w: %w", ErrInValidAddress, err).
 // - Return errors as JSON {"error": "..."} instead of http.Error's plain text, so the client only has to parse one format.
 
-// Steps for your decode[T] helper:
 // 1. Cap the body size: req.Body = http.MaxBytesReader(w, req.Body, 4<<10). If you get a *http.MaxBytesError (check with errors.As), return 413.
 // 2. Decode: json.UnmarshalRead(req.Body, &dst, json.RejectUnknownMembers(true)). It reads to EOF, so trailing data fails.
 // 3. Classify the error so the message is useful. Everything below is a 400; only the message differs:
@@ -62,28 +231,19 @@ func Heartbeat(serviceId string, instanceId uuid.UUID) {
 // 5. Parse path parameters strictly too. Run uuid.Parse(req.PathValue("instanceId")) and return 400 if it fails, before you touch the registry. From then on the registry only ever sees a uuid.UUID, never a raw string.
 // 6. Write responses in the right order. Set Content-Type: application/json before WriteHeader, because headers set afterwards are silently dropped. For register, return 201 with Location: /services/{id}/instances/{instanceId}.
 
-type RegisterInstanceRequest struct {
-	Address string `json:"address"`
-}
+// 1. Run the registry in compose. This is small, and afterwards you can curl a live registry.
+// - A Dockerfile (it's # TODO now) and a compose service.
+// - Read the port from an env var instead of hardcoding :8080.
+// - Read OTEL_SERVICE_NAME with svc.ServiceName() and add service.name to the logger, like the other services.
+// - Remove the stale TODOs in run().
 
-type RegisterInstanceResponse struct {
-	Instance             Instance `json:"instance"`
-	LeaseDurationSeconds int64    `json:"lease_duration_seconds"`
-}
+// 2. Write the client in internal/svc: RegisterService and Heartbeat. Three decisions come first:
+// - Errors: plain text, or JSON? The client is about to parse them.
+// - Advertised address: where does a service get the address it registers? An env var, or Docker?
+// - My proposed rules: heartbeat at TTL/4, stop heartbeating on a 409, and stop the heartbeat loop before deregistering. Do you agree with them?
 
-var serviceNameRe = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
-
-func ValidServiceName(name string) bool {
-	return len(name) <= 63 && serviceNameRe.MatchString(name)
-}
-
-func ServiceName() (string, error) {
-	serviceName := os.Getenv("OTEL_SERVICE_NAME")
-	if serviceName == "" {
-		return "", fmt.Errorf("service name could not be parsed")
-	}
-	if !ValidServiceName(serviceName) {
-		return "", fmt.Errorf("invalid service name: %s", serviceName)
-	}
-	return serviceName, nil
-}
+// 3. Wire up the data path.
+// - inference-receiver and video-store register on startup.
+// - video-receiver looks them up and forwards the whole encoded frame.
+// - Before frames reach inference-receiver, fix its bug: it spins on any read error other than io.EOF.
+// - Decide the fan-out: does video-receiver push to both, or do they pull?

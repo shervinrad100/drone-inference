@@ -150,7 +150,8 @@ func TestRegisterAddressValidation(t *testing.T) {
 		wantErr bool
 	}{
 		{"ipv4", "10.0.0.1:8080", false},
-		{"hostname", "localhost:8080", false},
+		{"hostname", "localhost:8080", true},
+		{"port out of range", "10.0.0.1:70000", true},
 		{"ipv6", "[::1]:8080", false},
 		{"empty", "", true},
 		{"missing port", "10.0.0.1", true},
