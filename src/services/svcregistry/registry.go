@@ -62,14 +62,14 @@ func newRegistry() Registry {
 // A service can only exist when there's at least one instance of it
 // if new service, add to registry, if new instance add to service list
 // if address is already registered, assign new ID and re-register and remove the old instance
-func (r *Registry) register(serviceId string, address string) (svc.Instance, error) {
+func (r *Registry) register(serviceName string, address string) (svc.Instance, error) {
 	// TODO accept description what if name matches but description doesn't?
 
 	if !svc.ValidAddress(address) {
 		return svc.Instance{}, ErrInvalidAddress
 	}
 
-	if !svc.ValidServiceName(serviceId) {
+	if !svc.ValidServiceName(serviceName) {
 		return svc.Instance{}, ErrInvalidServiceName
 	}
 
@@ -87,10 +87,10 @@ func (r *Registry) register(serviceId string, address string) (svc.Instance, err
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	service, ok := r.services[serviceId]
+	service, ok := r.services[serviceName]
 	if !ok {
-		r.services[serviceId] = &serviceRecord{
-			name:      serviceId,
+		r.services[serviceName] = &serviceRecord{
+			name:      serviceName,
 			instances: map[uuid.UUID]instanceRecord{instanceId: instance},
 		}
 	} else {
@@ -98,13 +98,13 @@ func (r *Registry) register(serviceId string, address string) (svc.Instance, err
 		for id, existing := range service.instances {
 			if existing.info.Address == address {
 				delete(service.instances, id)
-				slog.Warn("instance with same address exists - deleting old instance", "serviceId", serviceId, "instance", existing.info)
+				slog.Warn("instance with same address exists - deleting old instance", "serviceName", serviceName, "instance", existing.info)
 			}
 		}
 		service.instances[instanceId] = instance
 	}
 
-	slog.Info("instance registered", "serviceId", serviceId, "instance", instance.info)
+	slog.Info("instance registered", "serviceName", serviceName, "instance", instance.info)
 	return instance.info, nil
 
 }
@@ -112,11 +112,11 @@ func (r *Registry) register(serviceId string, address string) (svc.Instance, err
 // Function looks to see if the service name is in the registry
 // if it is available it will return a copy of the struct and a bool flag to indicate found
 // otherwise returns a nil value Service struct and a false
-func (r *Registry) lookup(serviceId string) (svc.Service, bool) {
+func (r *Registry) lookup(serviceName string) (svc.Service, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
-	service, ok := r.services[serviceId]
+	service, ok := r.services[serviceName]
 	if !ok {
 		return svc.Service{}, false
 	}
@@ -130,8 +130,8 @@ func (r *Registry) list() map[string]svc.Service {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
-	for serviceId, service := range r.services {
-		registry[serviceId] = service.snapshot()
+	for serviceName, service := range r.services {
+		registry[serviceName] = service.snapshot()
 	}
 
 	return registry
@@ -139,16 +139,16 @@ func (r *Registry) list() map[string]svc.Service {
 
 // expires an instance by changing the status using the service id and instance id
 // this allows services to shutdown gracefully
-func (r *Registry) deregister(serviceId string, instanceId uuid.UUID) (svc.Instance, error) {
+func (r *Registry) deregister(serviceName string, instanceId uuid.UUID) (svc.Instance, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	if service, ok := r.services[serviceId]; ok {
+	if service, ok := r.services[serviceName]; ok {
 		instance, ok := service.instances[instanceId]
 		if ok {
 			instance.info.Status = svc.Down
 			service.instances[instanceId] = instance
-			slog.Info("deregistered instance", "serviceId", serviceId, "instance", instance.info)
+			slog.Info("deregistered instance", "serviceName", serviceName, "instance", instance.info)
 			return instance.info, nil
 		}
 		return svc.Instance{}, ErrInstanceNotFound
@@ -158,11 +158,11 @@ func (r *Registry) deregister(serviceId string, instanceId uuid.UUID) (svc.Insta
 
 // updates the last signal from a service instance
 // if a service has de-registered (Status == svc.Down) it must re-register. A heartbeat will be rejected
-func (r *Registry) renewLease(serviceId string, instanceId uuid.UUID) (svc.Instance, error) {
+func (r *Registry) renewLease(serviceName string, instanceId uuid.UUID) (svc.Instance, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	if service, ok := r.services[serviceId]; ok {
+	if service, ok := r.services[serviceName]; ok {
 		if instance, ok := service.instances[instanceId]; ok {
 			if instance.info.Status == svc.Down {
 				return instance.info, ErrInstanceDown
@@ -180,23 +180,23 @@ func (r *Registry) cleanup() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	for serviceId, service := range r.services {
+	for serviceName, service := range r.services {
 		for instanceId, instance := range service.instances {
 			if time.Since(instance.lastSeen) > TTL {
 				// service is offline
 				delete(service.instances, instanceId)
-				slog.Info("instance removed - TTL exceeded", "serviceId", serviceId, "instance", instance.info)
+				slog.Info("instance removed - TTL exceeded", "serviceName", serviceName, "instance", instance.info)
 			} else if instance.info.Status == svc.Down {
 				// service has shutdown
 				delete(service.instances, instanceId)
-				slog.Info("instance removed - Status == Down", "serviceId", serviceId, "instance", instance.info)
+				slog.Info("instance removed - Status == Down", "serviceName", serviceName, "instance", instance.info)
 			}
 		}
 
 		// if all instances of the service are offline, remove service
 		if len(service.instances) == 0 {
-			delete(r.services, serviceId)
-			slog.Debug("service removed - no instances", "serviceId", serviceId)
+			delete(r.services, serviceName)
+			slog.Debug("service removed - no instances", "serviceName", serviceName)
 		}
 	}
 }

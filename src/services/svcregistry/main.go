@@ -34,17 +34,17 @@ func (s *server) routes() http.Handler {
 
 	// endpoints
 	mux.HandleFunc("GET /services", s.getServices)
-	mux.HandleFunc("GET /services/{serviceId}", s.getServiceById)
-	mux.HandleFunc("POST /services/{serviceId}/instances", s.registerInstance)
-	mux.HandleFunc("DELETE /services/{serviceId}/instances/{instanceId}", s.deregisterInstance)
-	mux.HandleFunc("PUT /services/{serviceId}/instances/{instanceId}/lease", s.renewLease)
+	mux.HandleFunc("GET /services/{serviceName}", s.getServiceById)
+	mux.HandleFunc("POST /services/{serviceName}/instances", s.registerInstance)
+	mux.HandleFunc("DELETE /services/{serviceName}/instances/{instanceId}", s.deregisterInstance)
+	mux.HandleFunc("PUT /services/{serviceName}/instances/{instanceId}/lease", s.renewLease)
 
 	return mux
 }
 
 func (s *server) registerInstance(w http.ResponseWriter, req *http.Request) {
 	// get the parameters from path
-	serviceId := req.PathValue("serviceId")
+	serviceName := req.PathValue("serviceName")
 
 	// deal with the body
 	// make sure POST body is limited
@@ -61,7 +61,7 @@ func (s *server) registerInstance(w http.ResponseWriter, req *http.Request) {
 	}
 
 	// execute logic
-	instance, err := s.registry.register(serviceId, regInstanceReq.Address)
+	instance, err := s.registry.register(serviceName, regInstanceReq.Address)
 	if err != nil {
 		if errors.Is(err, ErrInvalidAddress) || errors.Is(err, ErrInvalidServiceName) {
 			http.Error(w, "bad request", http.StatusBadRequest)
@@ -83,7 +83,7 @@ func (s *server) registerInstance(w http.ResponseWriter, req *http.Request) {
 	}
 
 	// respond
-	w.Header().Set("Location", fmt.Sprintf("/services/%s/instances/%s", serviceId, instance.ID))
+	w.Header().Set("Location", fmt.Sprintf("/services/%s/instances/%s", serviceName, instance.ID))
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(http.StatusCreated)
@@ -93,8 +93,8 @@ func (s *server) registerInstance(w http.ResponseWriter, req *http.Request) {
 }
 
 func (s *server) getServiceById(w http.ResponseWriter, req *http.Request) {
-	serviceId := req.PathValue("serviceId")
-	service, ok := s.registry.lookup(serviceId)
+	serviceName := req.PathValue("serviceName")
+	service, ok := s.registry.lookup(serviceName)
 	if !ok {
 		http.Error(w, "service not found", http.StatusNotFound)
 		return
@@ -133,7 +133,7 @@ func (s *server) getServices(w http.ResponseWriter, req *http.Request) {
 }
 
 func (s *server) deregisterInstance(w http.ResponseWriter, req *http.Request) {
-	serviceId := req.PathValue("serviceId")
+	serviceName := req.PathValue("serviceName")
 	instanceId, err := uuid.Parse(req.PathValue("instanceId"))
 	if err != nil {
 		slog.Error("failed to unmarshal request instanceId", "err", err)
@@ -141,7 +141,7 @@ func (s *server) deregisterInstance(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	instance, err := s.registry.deregister(serviceId, instanceId)
+	instance, err := s.registry.deregister(serviceName, instanceId)
 	if err != nil {
 		if errors.Is(err, ErrInstanceNotFound) || errors.Is(err, ErrServiceNotFound) {
 			http.Error(w, "service or instance not found", http.StatusNotFound)
@@ -168,14 +168,14 @@ func (s *server) deregisterInstance(w http.ResponseWriter, req *http.Request) {
 }
 
 func (s *server) renewLease(w http.ResponseWriter, req *http.Request) {
-	serviceId := req.PathValue("serviceId")
+	serviceName := req.PathValue("serviceName")
 	instanceId, err := uuid.Parse(req.PathValue("instanceId"))
 	if err != nil {
 		slog.Error("failed to unmarshal request instanceId", "err", err)
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
-	instance, err := s.registry.renewLease(serviceId, instanceId)
+	instance, err := s.registry.renewLease(serviceName, instanceId)
 	if err != nil {
 		if errors.Is(err, ErrInstanceDown) {
 			http.Error(w, "instance down", http.StatusConflict)

@@ -62,10 +62,10 @@ func TestRegisterInstance(t *testing.T) {
 func TestRegisterInstanceWithBadRequest(t *testing.T) {
 	// raw JSON, so each body reaches the check its name says
 	tests := []struct {
-		name      string
-		serviceId string
-		body      string
-		wantErr   bool
+		name        string
+		serviceName string
+		body        string
+		wantErr     bool
 	}{
 		{"bad field name", "video-receiver", `{"foo": "0.0.0.1:8080"}`, true},
 		{"bad json value", "video-receiver", `{"address": 123}`, true},
@@ -79,7 +79,7 @@ func TestRegisterInstanceWithBadRequest(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			req := httptest.NewRequest(
 				http.MethodPost,
-				fmt.Sprintf("/services/%s/instances", tt.serviceId),
+				fmt.Sprintf("/services/%s/instances", tt.serviceName),
 				strings.NewReader(tt.body),
 			)
 			req.Header.Set("Content-Type", "application/json")
@@ -158,8 +158,8 @@ func TestGetServiceById(t *testing.T) {
 
 func TestGetServiceByIdNotFound(t *testing.T) {
 	tests := []struct {
-		name      string
-		serviceId string
+		name        string
+		serviceName string
 	}{
 		{"unregistered service", "video-store"},
 		{"invalid service name", "Video_Receiver"},
@@ -173,7 +173,7 @@ func TestGetServiceByIdNotFound(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/services/%s", tt.serviceId), nil)
+			req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/services/%s", tt.serviceName), nil)
 			w := httptest.NewRecorder()
 
 			s.routes().ServeHTTP(w, req)
@@ -197,14 +197,14 @@ func TestGetServices(t *testing.T) {
 		"video-store":    {"0.0.0.3:8081"},
 	}
 	want := make(map[string]map[string]svc.Instance) // service name -> address -> instance
-	for serviceId, serviceAddresses := range addresses {
-		want[serviceId] = make(map[string]svc.Instance)
+	for serviceName, serviceAddresses := range addresses {
+		want[serviceName] = make(map[string]svc.Instance)
 		for _, address := range serviceAddresses {
-			instance, err := s.registry.register(serviceId, address)
+			instance, err := s.registry.register(serviceName, address)
 			if err != nil {
-				t.Fatalf("failed to register %s at %s: %v", serviceId, address, err)
+				t.Fatalf("failed to register %s at %s: %v", serviceName, address, err)
 			}
-			want[serviceId][address] = instance
+			want[serviceName][address] = instance
 		}
 	}
 
@@ -235,23 +235,23 @@ func TestGetServices(t *testing.T) {
 		t.Fatalf("bad number of services, expected: %d but got %d\nservices: %v",
 			len(want), len(resp), resp)
 	}
-	for serviceId, instances := range want {
-		service, ok := resp[serviceId]
+	for serviceName, instances := range want {
+		service, ok := resp[serviceName]
 		if !ok {
-			t.Errorf("service %s missing from the response", serviceId)
+			t.Errorf("service %s missing from the response", serviceName)
 			continue
 		}
-		if service.Name != serviceId {
-			t.Errorf("bad service name, expected: %s but got %s", serviceId, service.Name)
+		if service.Name != serviceName {
+			t.Errorf("bad service name, expected: %s but got %s", serviceName, service.Name)
 		}
 		if len(service.Instances) != len(instances) {
 			t.Errorf("bad number of instances for %s, expected: %d but got %d\ninstances: %v",
-				serviceId, len(instances), len(service.Instances), service.Instances)
+				serviceName, len(instances), len(service.Instances), service.Instances)
 			continue
 		}
 		for _, instance := range service.Instances {
 			if instance != instances[instance.Address] {
-				t.Errorf("unexpected instance in %s: %v", serviceId, instance)
+				t.Errorf("unexpected instance in %s: %v", serviceName, instance)
 			}
 		}
 	}
@@ -346,9 +346,9 @@ func TestDeregisterInstanceNotFound(t *testing.T) {
 	}
 
 	tests := []struct {
-		name       string
-		serviceId  string
-		instanceId uuid.UUID
+		name        string
+		serviceName string
+		instanceId  uuid.UUID
 	}{
 		{"unregistered service", "inference-receiver", receiver.ID},
 		{"unknown instance", "video-receiver", uuid.New()},
@@ -359,7 +359,7 @@ func TestDeregisterInstanceNotFound(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			req := httptest.NewRequest(
 				http.MethodDelete,
-				fmt.Sprintf("/services/%s/instances/%s", tt.serviceId, tt.instanceId),
+				fmt.Sprintf("/services/%s/instances/%s", tt.serviceName, tt.instanceId),
 				nil,
 			)
 			w := httptest.NewRecorder()
@@ -503,9 +503,9 @@ func TestRenewLeaseNotFound(t *testing.T) {
 	}
 
 	tests := []struct {
-		name       string
-		serviceId  string
-		instanceId uuid.UUID
+		name        string
+		serviceName string
+		instanceId  uuid.UUID
 	}{
 		{"unregistered service", "inference-receiver", receiver.ID},
 		{"unknown instance", "video-receiver", uuid.New()},
@@ -516,7 +516,7 @@ func TestRenewLeaseNotFound(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			req := httptest.NewRequest(
 				http.MethodPut,
-				fmt.Sprintf("/services/%s/instances/%s/lease", tt.serviceId, tt.instanceId),
+				fmt.Sprintf("/services/%s/instances/%s/lease", tt.serviceName, tt.instanceId),
 				nil,
 			)
 			w := httptest.NewRecorder()

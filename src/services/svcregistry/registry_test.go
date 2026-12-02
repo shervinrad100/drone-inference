@@ -18,18 +18,18 @@ import (
 
 // helpers
 
-func mustRegister(t *testing.T, r *Registry, serviceId, address string) svc.Instance {
+func mustRegister(t *testing.T, r *Registry, serviceName, address string) svc.Instance {
 	t.Helper()
-	instance, err := r.register(serviceId, address)
+	instance, err := r.register(serviceName, address)
 	if err != nil {
-		t.Fatalf("register(%q, %q) failed: %v", serviceId, address, err)
+		t.Fatalf("register(%q, %q) failed: %v", serviceName, address, err)
 	}
 	return instance
 }
 
 // finds an instance through lookup so tests don't depend on the internal maps
-func lookupInstance(r *Registry, serviceId string, instanceId uuid.UUID) (svc.Instance, bool) {
-	service, ok := r.lookup(serviceId)
+func lookupInstance(r *Registry, serviceName string, instanceId uuid.UUID) (svc.Instance, bool) {
+	service, ok := r.lookup(serviceName)
 	if !ok {
 		return svc.Instance{}, false
 	}
@@ -44,12 +44,12 @@ func lookupInstance(r *Registry, serviceId string, instanceId uuid.UUID) (svc.In
 
 func TestRegister(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		testServiceId := "video-receiver"
+		testserviceName := "video-receiver"
 		testAddress := "123.123.123.123:8080"
 
 		r := newRegistry()
 
-		gotInstance, err := r.register(testServiceId, testAddress)
+		gotInstance, err := r.register(testserviceName, testAddress)
 		if err != nil {
 			t.Fatalf("failed to register service: %v", err)
 		}
@@ -59,12 +59,12 @@ func TestRegister(t *testing.T) {
 				testAddress, svc.Live, gotInstance)
 		}
 
-		service, ok := r.services[testServiceId]
+		service, ok := r.services[testserviceName]
 		if !ok {
-			t.Fatalf("service was not created, expected %v\nregistry: %v\n", testServiceId, r.services)
+			t.Fatalf("service was not created, expected %v\nregistry: %v\n", testserviceName, r.services)
 		}
-		if service.name != testServiceId {
-			t.Errorf("service name = %q, want %q", service.name, testServiceId)
+		if service.name != testserviceName {
+			t.Errorf("service name = %q, want %q", service.name, testserviceName)
 		}
 
 		record, ok := service.instances[gotInstance.ID]
@@ -179,9 +179,9 @@ func TestRegisterAddressValidation(t *testing.T) {
 // so only DNS labels are accepted: lowercase letters, digits and '-', at most 63 characters
 func TestRegisterServiceNameValidation(t *testing.T) {
 	tests := []struct {
-		name      string
-		serviceId string
-		wantErr   bool
+		name        string
+		serviceName string
+		wantErr     bool
 	}{
 		{"lowercase", "receiver", false},
 		{"hyphenated", "video-feed", false},
@@ -204,23 +204,23 @@ func TestRegisterServiceNameValidation(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			r := newRegistry()
 
-			_, err := r.register(tt.serviceId, "10.0.0.1:8080")
+			_, err := r.register(tt.serviceName, "10.0.0.1:8080")
 
 			if tt.wantErr {
 				if !errors.Is(err, ErrInvalidServiceName) {
-					t.Fatalf("register(%q) error = %v, want %v", tt.serviceId, err, ErrInvalidServiceName)
+					t.Fatalf("register(%q) error = %v, want %v", tt.serviceName, err, ErrInvalidServiceName)
 				}
 				// rejected, not fixed up: no service under this name or a cleaned version of it
 				if got := r.list(); len(got) != 0 {
-					t.Errorf("registry = %v after rejecting %q, want it empty", got, tt.serviceId)
+					t.Errorf("registry = %v after rejecting %q, want it empty", got, tt.serviceName)
 				}
 				return
 			}
 			if err != nil {
-				t.Fatalf("register(%q) failed: %v", tt.serviceId, err)
+				t.Fatalf("register(%q) failed: %v", tt.serviceName, err)
 			}
-			if _, ok := r.lookup(tt.serviceId); !ok {
-				t.Errorf("service %q not registered", tt.serviceId)
+			if _, ok := r.lookup(tt.serviceName); !ok {
+				t.Errorf("service %q not registered", tt.serviceName)
 			}
 		})
 	}
@@ -243,19 +243,19 @@ func TestLookupUnknownService(t *testing.T) {
 }
 
 func TestLookup(t *testing.T) {
-	testServiceId := "video-receiver"
+	testserviceName := "video-receiver"
 
 	r := newRegistry()
-	first := mustRegister(t, &r, testServiceId, "123.123.123.123:8080")
-	second := mustRegister(t, &r, testServiceId, "123.123.123.124:8080")
+	first := mustRegister(t, &r, testserviceName, "123.123.123.123:8080")
+	second := mustRegister(t, &r, testserviceName, "123.123.123.124:8080")
 
-	gotService, ok := r.lookup(testServiceId)
+	gotService, ok := r.lookup(testserviceName)
 	if !ok {
-		t.Fatalf("service %q not found after registering it", testServiceId)
+		t.Fatalf("service %q not found after registering it", testserviceName)
 	}
 
-	if gotService.Name != testServiceId {
-		t.Errorf("name = %q, want %q", gotService.Name, testServiceId)
+	if gotService.Name != testserviceName {
+		t.Errorf("name = %q, want %q", gotService.Name, testserviceName)
 	}
 	if len(gotService.Instances) != 2 {
 		t.Fatalf("service has %d instances, want 2: %+v", len(gotService.Instances), gotService.Instances)
@@ -367,17 +367,17 @@ func TestDeregisterErrors(t *testing.T) {
 	mustRegister(t, &r, "video-receiver", "10.0.0.1:8080")
 
 	tests := []struct {
-		name       string
-		serviceId  string
-		instanceId uuid.UUID
-		wantErr    error
+		name        string
+		serviceName string
+		instanceId  uuid.UUID
+		wantErr     error
 	}{
 		{"unknown service", "inference", uuid.New(), ErrServiceNotFound},
 		{"unknown instance", "video-receiver", uuid.New(), ErrInstanceNotFound},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := r.deregister(tt.serviceId, tt.instanceId)
+			got, err := r.deregister(tt.serviceName, tt.instanceId)
 
 			if !errors.Is(err, tt.wantErr) {
 				t.Errorf("error = %v, want %v", err, tt.wantErr)
@@ -420,17 +420,17 @@ func TestRenewLeaseErrors(t *testing.T) {
 	mustRegister(t, &r, "video-receiver", "10.0.0.1:8080")
 
 	tests := []struct {
-		name       string
-		serviceId  string
-		instanceId uuid.UUID
-		wantErr    error
+		name        string
+		serviceName string
+		instanceId  uuid.UUID
+		wantErr     error
 	}{
 		{"unknown service", "inference", uuid.New(), ErrServiceNotFound},
 		{"unknown instance", "video-receiver", uuid.New(), ErrInstanceNotFound},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := r.renewLease(tt.serviceId, tt.instanceId)
+			_, err := r.renewLease(tt.serviceName, tt.instanceId)
 
 			if !errors.Is(err, tt.wantErr) {
 				t.Errorf("error = %v, want %v", err, tt.wantErr)
