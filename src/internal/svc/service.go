@@ -1,18 +1,15 @@
 package svc
 
+// Shared by the registry and the services that use it: the wire types, errors,
+// validation, and config read from env vars.
+
 import (
-	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net"
-	"net/http"
-	"net/url"
 	"os"
 	"regexp"
 	"strconv"
-	"time"
 	"uuid"
 )
 
@@ -105,193 +102,7 @@ func ContainerAddress() (string, error) {
 	return address, nil
 }
 
-// RegistryURL returns the registry's base URL from REGISTRY_URL, e.g. http://svcregistry:8080
-func RegistryURL() (string, error) {
-	registryURL := os.Getenv("REGISTRY_URL")
-	if registryURL == "" {
-		return "", fmt.Errorf("%w: REGISTRY_URL is not set", ErrHostAddressNotFound)
-	}
-
-	parsedURL, err := url.Parse(registryURL)
-	if err != nil || parsedURL.Scheme == "" || parsedURL.Host == "" {
-		return "", fmt.Errorf("%w: REGISTRY_URL=%q, want scheme://host:port", ErrHostAddressInvalid, registryURL)
-	}
-	return registryURL, nil
-}
-
-// Sends a request to registry to register a new instance of a service
-func RegisterService() (RegisterInstanceResponse, error) {
-	serviceId, err := ServiceName()
-	if err != nil {
-		return RegisterInstanceResponse{}, err
-	}
-
-	address, err := ContainerAddress()
-	if err != nil {
-		return RegisterInstanceResponse{}, err
-	}
-
-	registryURL, err := RegistryURL()
-	if err != nil {
-		return RegisterInstanceResponse{}, err
-	}
-
-	client := &http.Client{
-		Timeout: 10 * time.Second,
-	}
-
-	endpoint, err := url.JoinPath(registryURL, "services", serviceId, "instances")
-	if err != nil {
-		return RegisterInstanceResponse{}, fmt.Errorf("failed to build register URL: %w", err)
-	}
-	registerInstanceReq := RegisterInstanceRequest{
-		Address: address,
-	}
-	body, err := json.Marshal(registerInstanceReq)
-	if err != nil {
-		return RegisterInstanceResponse{}, fmt.Errorf("failed to marshal request: %w", err)
-	}
-
-	req, err := http.NewRequest(http.MethodPost, endpoint, bytes.NewReader(body))
-	if err != nil {
-		return RegisterInstanceResponse{}, fmt.Errorf("failed to create request: %w", err)
-	}
-
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := client.Do(req)
-	if err != nil {
-		return RegisterInstanceResponse{}, err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusCreated {
-		return RegisterInstanceResponse{}, fmt.Errorf("unexpected status code: %d", resp.StatusCode)
-	}
-
-	var registerInstanceResponse RegisterInstanceResponse
-	if err := json.NewDecoder(resp.Body).Decode(&registerInstanceResponse); err != nil {
-		return RegisterInstanceResponse{}, fmt.Errorf("failed to unmarshal response: %w", err)
-	}
-
-	return registerInstanceResponse, nil
-
-}
-
-// Sends a request to registry to renew instance lease
-func heartbeat(serviceId string, instanceId uuid.UUID) (RegisterInstanceResponse, error) {
-	registryURL, err := RegistryURL()
-	if err != nil {
-		return RegisterInstanceResponse{}, err
-	}
-	endpoint, err := url.JoinPath(registryURL, "services", serviceId, "instances", instanceId.String(), "lease")
-	if err != nil {
-		return RegisterInstanceResponse{}, fmt.Errorf("failed to build heartbeat URL: %w", err)
-	}
-	client := &http.Client{
-		Timeout: 10 * time.Second,
-	}
-	req, err := http.NewRequest(http.MethodPut, endpoint, nil)
-	if err != nil {
-		return RegisterInstanceResponse{}, err
-	}
-
-	resp, err := client.Do(req)
-	if err != nil {
-		return RegisterInstanceResponse{}, err
-	}
-	defer resp.Body.Close()
-
-	switch resp.StatusCode {
-	case http.StatusOK:
-	case http.StatusNotFound:
-		return RegisterInstanceResponse{}, ErrInstanceNotFound
-	case http.StatusConflict:
-		return RegisterInstanceResponse{}, ErrInstanceDown
-	default:
-		return RegisterInstanceResponse{}, fmt.Errorf("unexpected status code: %d", resp.StatusCode)
-	}
-
-	var registerInstanceResponse RegisterInstanceResponse
-	if err := json.NewDecoder(resp.Body).Decode(&registerInstanceResponse); err != nil {
-		return RegisterInstanceResponse{}, fmt.Errorf("failed to unmarshal response: %w", err)
-	}
-
-	return registerInstanceResponse, nil
-}
-
-func KeepAlive(registration RegisterInstanceResponse) error {
-	serviceId, err := ServiceName()
-	if err != nil {
-		return err
-	}
-
-	lastRenewed := time.Now()
-	for {
-		lease := time.Duration(registration.LeaseDurationSeconds) * time.Second
-		if lease <= 0 {
-			return fmt.Errorf("registry returned a lease of %v", lease)
-		}
-		time.Sleep(lease / 4)
-
-		renewed, err := heartbeat(serviceId, registration.Instance.ID)
-		switch {
-		case err == nil:
-			registration = renewed
-			lastRenewed = time.Now()
-
-		case errors.Is(err, ErrInstanceNotFound):
-			slog.Error("service instance not found", "service.id", serviceId, "service.instance.id", registration.Instance.ID)
-			return err
-
-		case errors.Is(err, ErrInstanceDown):
-			slog.Warn("instance was deregistered, stopping heartbeats", "service.instance.id", registration.Instance.ID)
-			return err
-
-		default:
-			sinceRenewal := time.Since(lastRenewed)
-			if sinceRenewal >= lease {
-				return fmt.Errorf("no lease renewal for %v: %w", sinceRenewal.Round(time.Millisecond), err)
-			}
-			slog.Warn("heartbeat failed, retrying", "service.instance.id", registration.Instance.ID, "err", err)
-		}
-	}
-}
-
-func FindService(serviceId string) (RegisterInstanceResponse, error) {
-
-	return RegisterInstanceResponse{}, nil
-}
-
-func ShutdownService(serviceName string, instanceId uuid.UUID) (bool, error) {
-	registryURL, err := RegistryURL()
-	if err != nil {
-		return false, err
-	}
-	endpoint, err := url.JoinPath(registryURL, "services", serviceName, "instances", instanceId.String())
-	if err != nil {
-		return false, fmt.Errorf("failed to build register URL: %w", err)
-	}
-	req, err := http.NewRequest(http.MethodDelete, endpoint, nil)
-	if err != nil {
-		return false, fmt.Errorf("failed to create request: %w", err)
-	}
-	client := &http.Client{
-		Timeout: 10 * time.Second,
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return false, fmt.Errorf("failed to make request:%w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return false, fmt.Errorf("unexpected status code:%d", resp.StatusCode)
-	}
-
-	return true, nil
-}
-
-// TODO make sure each service then adds the serviceId to their logs
+// TODO make sure each service then adds the serviceName to their logs
 
 // c) Make errors part of the contract too. Write one function that maps errors to status codes:
 // - ErrServiceNotFound and ErrInstanceNotFound → 404.
