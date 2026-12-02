@@ -16,10 +16,6 @@ import (
 	"uuid"
 )
 
-// TODO if heartbeat returns server error that means registry is down. Need to re-register? continue with heartbeat with backoff or steady retry?
-// TODO "instance not found": the reaper removed it, so register again (HTTP 404).
-// TODO Registry unreachable or a 5xx error: keep the same ID and retry with backoff.
-
 type Status string
 
 const (
@@ -259,6 +255,40 @@ func KeepAlive(registration RegisterInstanceResponse) error {
 			slog.Warn("heartbeat failed, retrying", "service.instance.id", registration.Instance.ID, "err", err)
 		}
 	}
+}
+
+func FindService(serviceId string) (RegisterInstanceResponse, error) {
+
+	return RegisterInstanceResponse{}, nil
+}
+
+func ShutdownService(serviceName string, instanceId uuid.UUID) (bool, error) {
+	registryURL, err := RegistryURL()
+	if err != nil {
+		return false, err
+	}
+	endpoint, err := url.JoinPath(registryURL, "services", serviceName, "instances", instanceId.String())
+	if err != nil {
+		return false, fmt.Errorf("failed to build register URL: %w", err)
+	}
+	req, err := http.NewRequest(http.MethodDelete, endpoint, nil)
+	if err != nil {
+		return false, fmt.Errorf("failed to create request: %w", err)
+	}
+	client := &http.Client{
+		Timeout: 10 * time.Second,
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return false, fmt.Errorf("failed to make request:%w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return false, fmt.Errorf("unexpected status code:%d", resp.StatusCode)
+	}
+
+	return true, nil
 }
 
 // TODO make sure each service then adds the serviceId to their logs
