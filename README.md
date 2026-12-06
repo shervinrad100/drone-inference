@@ -180,8 +180,8 @@ conventions, are documented here.
 ```
 src/
 ├── internal/                packages the services share
-│   ├── platform/            NewLogger(): the JSON logger every service uses
-│   ├── svc/                 registry API types and client, and the service-name check
+│   ├── platform/            the chassis: NewLogger() and the config every service reads from env vars
+│   ├── svc/                 the service registry's API: the types and rules it shares with its client, and the client
 │   ├── video/               the frame protocol
 │   └── ...                  other packages I decide to add in the future
 └── services/                one program each, with its own Dockerfile and README

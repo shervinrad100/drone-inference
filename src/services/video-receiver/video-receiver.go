@@ -2,7 +2,6 @@ package main
 
 import (
 	"drone-inference/src/internal/platform"
-	"drone-inference/src/internal/svc"
 	"drone-inference/src/internal/video"
 	"log/slog"
 	"os"
@@ -22,7 +21,7 @@ const (
 
 func main() {
 
-	serviceName, err := svc.ServiceName()
+	serviceName, err := platform.ServiceName()
 	if err != nil {
 		platform.NewLogger().Error("this service needs a name", "err", err)
 		os.Exit(1)
@@ -30,7 +29,7 @@ func main() {
 	slog.SetDefault(platform.NewLogger("service.name", serviceName))
 
 	// Start new TCP server
-	address, err := svc.ContainerAddress()
+	address, err := platform.ContainerAddress()
 	if err != nil {
 		slog.Error("failed to read container address", "err", err)
 		os.Exit(1)

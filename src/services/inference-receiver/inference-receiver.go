@@ -2,7 +2,6 @@ package main
 
 import (
 	"drone-inference/src/internal/platform"
-	"drone-inference/src/internal/svc"
 	"drone-inference/src/internal/video"
 	"errors"
 	"fmt"
@@ -26,7 +25,7 @@ func main() {
 
 	logger := platform.NewLogger()
 
-	serviceName, err := svc.ServiceName()
+	serviceName, err := platform.ServiceName()
 	if err != nil {
 		logger.Error("this service needs a name", "err", err)
 		os.Exit(1)
