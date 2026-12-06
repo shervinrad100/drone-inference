@@ -21,6 +21,7 @@ services:
       LOG_LEVEL: WARN
       OTEL_SERVICE_NAME: *video-store
       REGISTRY_URL: http://svcregistry:8080
+      LISTEN_PORT: 8080
     
   &inference-receiver inference-receiver:
     build:
