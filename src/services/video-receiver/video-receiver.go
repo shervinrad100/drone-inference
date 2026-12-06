@@ -8,7 +8,6 @@ import (
 	"os"
 
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"time"
@@ -23,36 +22,30 @@ const (
 
 func main() {
 
-	logger := platform.NewLogger()
-
 	serviceName, err := svc.ServiceName()
 	if err != nil {
-		logger.Error("this service needs a name", "err", err)
+		platform.NewLogger().Error("this service needs a name", "err", err)
 		os.Exit(1)
 	}
-
-	logger = logger.With("service.name", serviceName)
-	slog.SetDefault(logger)
+	slog.SetDefault(platform.NewLogger("service.name", serviceName))
 
 	// Start new TCP server
-	port := os.Getenv("LISTEN_PORT")
-	if port == "" {
-		logger.Error("this service needs a port: LISTEN_PORT is not set")
+	address, err := svc.ContainerAddress()
+	if err != nil {
+		slog.Error("failed to read container address", "err", err)
 		os.Exit(1)
 	}
-	address := fmt.Sprintf(":%s", port)
 
 	listener, err := net.Listen("tcp", address)
 	if err != nil {
-		logger.Error("Failed to start server", "err", err)
-		return
+		slog.Error("Failed to start server", "err", err)
+		os.Exit(1)
 	}
-	logger = logger.With("local.address", listener.Addr().String())
-	slog.SetDefault(logger)
-	logger.Info("Server up. Listening...", "network.transport", "tcp")
+	slog.SetDefault(slog.With("local.address", listener.Addr().String()))
+	slog.Info("Server up. Listening...", "network.transport", "tcp")
 
 	defer func() {
-		logger.Info("closing listener")
+		slog.Info("closing listener")
 		listener.Close()
 	}()
 
@@ -64,10 +57,10 @@ func main() {
 		conn, err := listener.Accept()
 		if err != nil {
 			if errors.Is(err, net.ErrClosed) {
-				logger.Info("Listener closed, no longer accepting connections")
+				slog.Info("Listener closed, no longer accepting connections")
 				return
 			}
-			logger.Error("Failed to accept connection.", "err", err)
+			slog.Error("Failed to accept connection.", "err", err)
 			continue
 		}
 
@@ -75,11 +68,11 @@ func main() {
 		select {
 		case semaphore <- struct{}{}:
 		default:
-			logger.Warn("Connection refused: at capacity.", "remote.address", conn.RemoteAddr().String(), "network.connections.max", MAX_CONNECTIONS)
+			slog.Warn("Connection refused: at capacity.", "remote.address", conn.RemoteAddr().String(), "network.connections.max", MAX_CONNECTIONS)
 			conn.Close()
 			continue
 		}
-		logger.Info("[+] New connection.", "remote.address", conn.RemoteAddr().String(), "network.connections.active", len(semaphore))
+		slog.Info("[+] New connection.", "remote.address", conn.RemoteAddr().String(), "network.connections.active", len(semaphore))
 
 		go handleVideoFeed(conn, semaphore)
 
