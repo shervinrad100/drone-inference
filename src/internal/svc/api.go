@@ -38,6 +38,13 @@ type RegisterInstanceResponse struct {
 	LeaseDurationSeconds int64    `json:"lease_duration_seconds"`
 }
 
+// The registry's plain-text reason for each 409, shared so the client can tell them apart.
+const (
+	ReasonInstanceDown              = "instance down"
+	ReasonInstanceIdTaken           = "instance id taken"
+	ReasonInstanceAlreadyRegistered = "instance already registered"
+)
+
 var serviceNameRe = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
 
 // ValidServiceName reports whether name is lowercase letters, digits and '-', at most 63

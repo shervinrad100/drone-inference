@@ -17,11 +17,16 @@ const (
 )
 
 var (
-	ErrServiceNotFound    = errors.New("service not found")
-	ErrInstanceNotFound   = errors.New("instance not found")
-	ErrInstanceDown       = errors.New("instance is down")
-	ErrInvalidAddress     = errors.New("bad address input")
-	ErrInvalidServiceName = errors.New("invalid service name")
+	ErrServiceNotFound  = errors.New("service not found")
+	ErrInstanceNotFound = errors.New("instance not found")
+	ErrInstanceDown     = errors.New("instance is down")
+	ErrInstanceIdTaken  = errors.New("instance ID is registered at another address")
+	// the instance is registered at this address already: usually a register retried after its
+	// response was lost, so unlike ErrInstanceIdTaken it isn't a bug
+	ErrInstanceAlreadyRegistered = errors.New("instance is already registered")
+	ErrInvalidAddress            = errors.New("bad address input")
+	ErrInvalidServiceName        = errors.New("invalid service name")
+	ErrInvalidInstanceId         = errors.New("invalid instance ID")
 )
 
 type instanceRecord struct {
@@ -58,30 +63,25 @@ func newRegistry() Registry {
 	return Registry{services: make(map[string]*serviceRecord)}
 }
 
-// Function registers an instance of a service into the registry.
-// A service can only exist when there's at least one instance of it
-// if new service, add to registry, if new instance add to service list
-// if address is already registered, assign new ID and re-register and remove the old instance
-func (r *Registry) register(serviceName string, address string) (svc.Instance, error) {
-	// TODO accept description what if name matches but description doesn't?
-
+// register adds an instance to a service under the ID it chose. IDs are unique within a service,
+// not across services. An ID already in the service is an error, and nothing changes:
+//   - same address: ErrInstanceAlreadyRegistered. Usually a register retried after its response
+//     was lost, so the instance is registered either way.
+//   - another address: ErrInstanceIdTaken. Another process has this ID, and the first one keeps it.
+//   - marked down: ErrInstanceDown. It can register again once cleanup has removed it.
+//
+// A new ID replaces any instance of the service at the same address: an address only registers
+// under a new ID after a restart, so the old entry is stale.
+func (r *Registry) register(serviceName string, instanceId uuid.UUID, address string) (svc.Instance, error) {
 	if !svc.ValidAddress(address) {
 		return svc.Instance{}, ErrInvalidAddress
 	}
-
 	if !svc.ValidServiceName(serviceName) {
 		return svc.Instance{}, ErrInvalidServiceName
 	}
-
-	instanceId := uuid.New()
-	instance := instanceRecord{
-		info: svc.Instance{
-			ID:      instanceId,
-			Address: address,
-			Status:  svc.Live,
-		},
-		lastSeen:  time.Now(),
-		startTime: time.Now(),
+	// the zero UUID means the client never set its ID
+	if instanceId == uuid.Nil() {
+		return svc.Instance{}, ErrInvalidInstanceId
 	}
 
 	r.mu.Lock()
@@ -89,24 +89,75 @@ func (r *Registry) register(serviceName string, address string) (svc.Instance, e
 
 	service, ok := r.services[serviceName]
 	if !ok {
-		r.services[serviceName] = &serviceRecord{
+		service = &serviceRecord{
 			name:      serviceName,
-			instances: map[uuid.UUID]instanceRecord{instanceId: instance},
+			instances: make(map[uuid.UUID]instanceRecord),
 		}
-	} else {
-		// if the same address is already registered, we need to de-register it
-		for id, existing := range service.instances {
-			if existing.info.Address == address {
-				delete(service.instances, id)
-				slog.Warn("instance with same address exists - deleting old instance", "serviceName", serviceName, "instance", existing.info)
-			}
-		}
-		service.instances[instanceId] = instance
+		r.services[serviceName] = service
 	}
 
-	slog.Info("instance registered", "serviceName", serviceName, "instance", instance.info)
-	return instance.info, nil
+	// known ID: deregistered, claimed by another process, or already registered by this one
+	if existing, ok := service.instances[instanceId]; ok {
+		if existing.info.Status == svc.Down {
+			return svc.Instance{}, ErrInstanceDown
+		}
+		if existing.info.Address != address {
+			slog.Warn("instance ID claimed from another address - rejected", "serviceName", serviceName,
+				"instance", existing.info, "claimed.address", address)
+			return svc.Instance{}, ErrInstanceIdTaken
+		}
+		return svc.Instance{}, ErrInstanceAlreadyRegistered
+	}
 
+	// new ID: an instance already at this address is the same container before a restart
+	for id, stale := range service.instances {
+		if stale.info.Address == address {
+			delete(service.instances, id)
+			slog.Warn("instance with same address exists - deleting old instance", "serviceName", serviceName, "instance", stale.info)
+		}
+	}
+
+	now := time.Now()
+	record := instanceRecord{
+		info: svc.Instance{
+			ID:      instanceId,
+			Address: address,
+			Status:  svc.Live,
+		},
+		lastSeen:  now,
+		startTime: now,
+	}
+	service.instances[instanceId] = record
+
+	slog.Info("instance registered", "serviceName", serviceName, "instance", record.info)
+	return record.info, nil
+}
+
+// renew moves an instance's lastSeen, so cleanup keeps it for another TTL. Instances call it as
+// their heartbeat.
+//   - marked down: ErrInstanceDown, so a heartbeat racing the instance's own deregister can't bring
+//     it back.
+//   - ErrServiceNotFound or ErrInstanceNotFound: the registry has forgotten the instance (it
+//     restarted, or cleanup removed it), so the instance has to register again.
+func (r *Registry) renew(serviceName string, instanceId uuid.UUID) (svc.Instance, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	service, ok := r.services[serviceName]
+	if !ok {
+		return svc.Instance{}, ErrServiceNotFound
+	}
+	instance, ok := service.instances[instanceId]
+	if !ok {
+		return svc.Instance{}, ErrInstanceNotFound
+	}
+	if instance.info.Status == svc.Down {
+		return instance.info, ErrInstanceDown
+	}
+
+	instance.lastSeen = time.Now()
+	service.instances[instanceId] = instance
+	return instance.info, nil
 }
 
 // Function looks to see if the service name is in the registry
@@ -156,26 +207,6 @@ func (r *Registry) deregister(serviceName string, instanceId uuid.UUID) (svc.Ins
 	return svc.Instance{}, ErrServiceNotFound
 }
 
-// updates the last signal from a service instance
-// if a service has de-registered (Status == svc.Down) it must re-register. A heartbeat will be rejected
-func (r *Registry) renewLease(serviceName string, instanceId uuid.UUID) (svc.Instance, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
-	if service, ok := r.services[serviceName]; ok {
-		if instance, ok := service.instances[instanceId]; ok {
-			if instance.info.Status == svc.Down {
-				return instance.info, ErrInstanceDown
-			}
-			instance.lastSeen = time.Now()
-			service.instances[instanceId] = instance
-			return instance.info, nil
-		}
-		return svc.Instance{}, ErrInstanceNotFound
-	}
-	return svc.Instance{}, ErrServiceNotFound
-}
-
 func (r *Registry) cleanup() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -207,7 +238,6 @@ func (r *Registry) monitor(ctx context.Context) {
 	defer ticker.Stop()
 
 	for {
-		// TODO optimise leetcode style, we are doing O(services*instances) with this loop
 		select {
 		case <-ctx.Done():
 			slog.Info("stopping monitor", "reason", context.Cause(ctx))

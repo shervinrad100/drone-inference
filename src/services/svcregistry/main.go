@@ -1,12 +1,11 @@
 package main
 
+// Starts the registry: the HTTP server (handlers.go) and the cleanup loop (registry.go), and stops
+// both on SIGINT or SIGTERM.
+
 import (
 	"context"
 	"drone-inference/src/internal/platform"
-	"drone-inference/src/internal/svc"
-	"encoding/json/v2"
-	"errors"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -14,199 +13,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
-	"uuid"
 )
-
-// TODO let's make service registration a command line tool that creates services and registers them automatically
-
-// TODO migrate to grpc
-// TODO watch so that if someone deregisters it can be pushed to all services.
-// TODO only push to services that need to know -> create service lineage
-
-// client caches latest registry
-
-type server struct {
-	registry Registry
-}
-
-func (s *server) routes() http.Handler {
-	mux := http.NewServeMux()
-
-	// endpoints
-	mux.HandleFunc("GET /services", s.getServices)
-	mux.HandleFunc("GET /services/{serviceName}", s.getServiceById)
-	mux.HandleFunc("POST /services/{serviceName}/instances", s.registerInstance)
-	mux.HandleFunc("DELETE /services/{serviceName}/instances/{instanceId}", s.deregisterInstance)
-	mux.HandleFunc("PUT /services/{serviceName}/instances/{instanceId}/lease", s.renewLease)
-
-	return mux
-}
-
-func (s *server) registerInstance(w http.ResponseWriter, req *http.Request) {
-	// get the parameters from path
-	serviceName := req.PathValue("serviceName")
-
-	// deal with the body
-	// make sure POST body is limited
-	req.Body = http.MaxBytesReader(w, req.Body, 4<<10)
-	// unmarshal request
-	var regInstanceReq svc.RegisterInstanceRequest
-	if err := json.UnmarshalRead(req.Body, &regInstanceReq, json.RejectUnknownMembers(true)); err != nil {
-		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
-			http.Error(w, "bad request", http.StatusRequestEntityTooLarge)
-			return
-		}
-		http.Error(w, "bad request", http.StatusBadRequest)
-		return
-	}
-
-	// execute logic
-	instance, err := s.registry.register(serviceName, regInstanceReq.Address)
-	if err != nil {
-		if errors.Is(err, ErrInvalidAddress) || errors.Is(err, ErrInvalidServiceName) {
-			http.Error(w, "bad request", http.StatusBadRequest)
-			return
-		}
-		http.Error(w, "internal server error", http.StatusInternalServerError)
-		return
-	}
-
-	registerInstanceResponse := svc.RegisterInstanceResponse{
-		Instance:             instance,
-		LeaseDurationSeconds: int64(TTL / time.Second),
-	}
-	resp, err := json.Marshal(registerInstanceResponse)
-	if err != nil {
-		slog.Error("failed to marshal response", "err", err)
-		http.Error(w, "internal server error", http.StatusInternalServerError)
-		return
-	}
-
-	// respond
-	w.Header().Set("Location", fmt.Sprintf("/services/%s/instances/%s", serviceName, instance.ID))
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.WriteHeader(http.StatusCreated)
-	if _, err := w.Write(resp); err != nil {
-		slog.Debug("failed to write response", "err", err)
-	}
-}
-
-func (s *server) getServiceById(w http.ResponseWriter, req *http.Request) {
-	serviceName := req.PathValue("serviceName")
-	service, ok := s.registry.lookup(serviceName)
-	if !ok {
-		http.Error(w, "service not found", http.StatusNotFound)
-		return
-	}
-
-	resp, err := json.Marshal(service)
-	if err != nil {
-		slog.Error("failed to marshal response", "err", err)
-		http.Error(w, "internal server error", http.StatusInternalServerError)
-		return
-	}
-
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	if _, err := w.Write(resp); err != nil {
-		slog.Debug("failed to write response", "err", err)
-	}
-
-}
-
-func (s *server) getServices(w http.ResponseWriter, req *http.Request) {
-	services := s.registry.list()
-	resp, err := json.Marshal(services)
-	if err != nil {
-		slog.Error("failed to marshal response", "err", err)
-		http.Error(w, "internal server error", http.StatusInternalServerError)
-		return
-	}
-
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	if _, err := w.Write(resp); err != nil {
-		slog.Debug("failed to write response", "err", err)
-	}
-
-}
-
-func (s *server) deregisterInstance(w http.ResponseWriter, req *http.Request) {
-	serviceName := req.PathValue("serviceName")
-	instanceId, err := uuid.Parse(req.PathValue("instanceId"))
-	if err != nil {
-		slog.Error("failed to unmarshal request instanceId", "err", err)
-		http.Error(w, "bad request", http.StatusBadRequest)
-		return
-	}
-
-	instance, err := s.registry.deregister(serviceName, instanceId)
-	if err != nil {
-		if errors.Is(err, ErrInstanceNotFound) || errors.Is(err, ErrServiceNotFound) {
-			http.Error(w, "service or instance not found", http.StatusNotFound)
-			return
-		}
-		slog.Error("failed to deregister instance", "err", err)
-		http.Error(w, "internal server error", http.StatusInternalServerError)
-		return
-	}
-
-	resp, err := json.Marshal(instance)
-	if err != nil {
-		slog.Error("failed to marshal response", "err", err)
-		http.Error(w, "internal server error", http.StatusInternalServerError)
-		return
-	}
-
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	if _, err := w.Write(resp); err != nil {
-		slog.Debug("failed to write response", "err", err)
-	}
-
-}
-
-func (s *server) renewLease(w http.ResponseWriter, req *http.Request) {
-	serviceName := req.PathValue("serviceName")
-	instanceId, err := uuid.Parse(req.PathValue("instanceId"))
-	if err != nil {
-		slog.Error("failed to unmarshal request instanceId", "err", err)
-		http.Error(w, "bad request", http.StatusBadRequest)
-		return
-	}
-	instance, err := s.registry.renewLease(serviceName, instanceId)
-	if err != nil {
-		if errors.Is(err, ErrInstanceDown) {
-			http.Error(w, "instance down", http.StatusConflict)
-			return
-		}
-		if errors.Is(err, ErrInstanceNotFound) || errors.Is(err, ErrServiceNotFound) {
-			http.Error(w, "service or instance not found", http.StatusNotFound)
-			return
-		}
-		slog.Error("failed to renew instance lease", "err", err)
-		http.Error(w, "internal server error", http.StatusInternalServerError)
-		return
-	}
-
-	registerInstanceResponse := svc.RegisterInstanceResponse{
-		Instance:             instance,
-		LeaseDurationSeconds: int64(TTL / time.Second),
-	}
-	resp, err := json.Marshal(registerInstanceResponse)
-	if err != nil {
-		slog.Error("failed to marshal response", "err", err)
-		http.Error(w, "internal server error", http.StatusInternalServerError)
-		return
-	}
-
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	if _, err := w.Write(resp); err != nil {
-		slog.Debug("failed to write response", "err", err)
-	}
-}
 
 func run() error {
 	// Start app
@@ -219,7 +26,7 @@ func run() error {
 
 	// set up http server
 	srv := &http.Server{
-		Addr:              ":8080", // TODO what address should this run on?
+		Addr:              ":8080",
 		Handler:           app.routes(),
 		ReadHeaderTimeout: 2 * time.Second,
 		ReadTimeout:       5 * time.Second,
@@ -254,7 +61,6 @@ func run() error {
 
 func main() {
 	logger := platform.NewLogger()
-	// logger = logger.With("", ) // TODO name of this service and address etc
 	slog.SetDefault(logger)
 
 	if err := run(); err != nil {

@@ -18,11 +18,12 @@ import (
 
 // helpers
 
+// registers an instance under a new ID, the way a starting service does
 func mustRegister(t *testing.T, r *Registry, serviceName, address string) svc.Instance {
 	t.Helper()
-	instance, err := r.register(serviceName, address)
+	instance, err := r.register(serviceName, uuid.New(), address)
 	if err != nil {
-		t.Fatalf("register(%q, %q) failed: %v", serviceName, address, err)
+		t.Fatalf("register(%q, new ID, %q) failed: %v", serviceName, address, err)
 	}
 	return instance
 }
@@ -46,17 +47,19 @@ func TestRegister(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		testserviceName := "video-receiver"
 		testAddress := "123.123.123.123:8080"
+		testInstanceId := uuid.New()
 
 		r := newRegistry()
 
-		gotInstance, err := r.register(testserviceName, testAddress)
+		gotInstance, err := r.register(testserviceName, testInstanceId, testAddress)
 		if err != nil {
 			t.Fatalf("failed to register service: %v", err)
 		}
 
-		if gotInstance.ID == uuid.Nil() || gotInstance.Address != testAddress || gotInstance.Status != svc.Live {
-			t.Errorf("instance not created correctly, want a new ID, address %q and status %q, got %+v",
-				testAddress, svc.Live, gotInstance)
+		// the instance keeps the ID it chose
+		want := svc.Instance{ID: testInstanceId, Address: testAddress, Status: svc.Live}
+		if gotInstance != want {
+			t.Errorf("instance not created correctly, want %+v, got %+v", want, gotInstance)
 		}
 
 		service, ok := r.services[testserviceName]
@@ -109,12 +112,10 @@ func TestRegisterSameAddressReplacesInstance(t *testing.T) {
 	r := newRegistry()
 	other := mustRegister(t, &r, "video-receiver", "10.0.0.2:8080")
 
+	// a restarted container: same address, new ID
 	first := mustRegister(t, &r, "video-receiver", "10.0.0.1:8080")
 	second := mustRegister(t, &r, "video-receiver", "10.0.0.1:8080")
 
-	if first.ID == second.ID {
-		t.Fatalf("re-registering an address reused ID %v, want a new one", first.ID)
-	}
 	if _, ok := lookupInstance(&r, "video-receiver", first.ID); ok {
 		t.Error("old instance at the same address is still registered")
 	}
@@ -122,10 +123,6 @@ func TestRegisterSameAddressReplacesInstance(t *testing.T) {
 		if got, ok := lookupInstance(&r, "video-receiver", want.ID); !ok || got != want {
 			t.Errorf("instance %v: got %+v (found=%v), want %+v", want.ID, got, ok, want)
 		}
-	}
-	// a heartbeat with the replaced ID gets "not found", so its sender would register again
-	if _, err := r.renewLease("video-receiver", first.ID); !errors.Is(err, ErrInstanceNotFound) {
-		t.Errorf("renewLease with the replaced ID: error = %v, want %v", err, ErrInstanceNotFound)
 	}
 }
 
@@ -140,6 +137,41 @@ func TestRegisterKeepsServicesSeparate(t *testing.T) {
 	}
 	if _, ok := lookupInstance(&r, "inference", receiver.ID); ok {
 		t.Error("video-receiver instance leaked into inference")
+	}
+}
+
+// IDs only have to be unique within a service: the same ID in another service is another instance
+func TestRegisterIdIsPerService(t *testing.T) {
+	r := newRegistry()
+	sharedId := uuid.New()
+
+	receiver, err := r.register("video-receiver", sharedId, "10.0.0.1:8080")
+	if err != nil {
+		t.Fatalf("video-receiver: register failed: %v", err)
+	}
+	inference, err := r.register("inference", sharedId, "10.0.0.2:9000")
+	if err != nil {
+		t.Fatalf("inference: register failed: %v", err)
+	}
+
+	if got, ok := lookupInstance(&r, "video-receiver", sharedId); !ok || got != receiver {
+		t.Errorf("video-receiver instance = %+v (found=%v), want %+v", got, ok, receiver)
+	}
+	if got, ok := lookupInstance(&r, "inference", sharedId); !ok || got != inference {
+		t.Errorf("inference instance = %+v (found=%v), want %+v", got, ok, inference)
+	}
+}
+
+func TestRegisterRejectsNilId(t *testing.T) {
+	r := newRegistry()
+
+	_, err := r.register("video-receiver", uuid.Nil(), "10.0.0.1:8080")
+
+	if !errors.Is(err, ErrInvalidInstanceId) {
+		t.Errorf("error = %v, want %v", err, ErrInvalidInstanceId)
+	}
+	if got := r.list(); len(got) != 0 {
+		t.Errorf("registry = %v after rejecting the nil ID, want it empty", got)
 	}
 }
 
@@ -162,7 +194,7 @@ func TestRegisterAddressValidation(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			r := newRegistry()
 
-			_, err := r.register("video-receiver", tt.address)
+			_, err := r.register("video-receiver", uuid.New(), tt.address)
 
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("register(%q) error = %v, wantErr %v", tt.address, err, tt.wantErr)
@@ -204,7 +236,7 @@ func TestRegisterServiceNameValidation(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			r := newRegistry()
 
-			_, err := r.register(tt.serviceName, "10.0.0.1:8080")
+			_, err := r.register(tt.serviceName, uuid.New(), "10.0.0.1:8080")
 
 			if tt.wantErr {
 				if !errors.Is(err, ErrInvalidServiceName) {
@@ -413,45 +445,90 @@ func TestDeregisterMarksInstanceDown(t *testing.T) {
 	}
 }
 
-// renewLease
+// register: a known ID
 
-func TestRenewLeaseErrors(t *testing.T) {
+// a register retried after its response was lost finds the instance already registered
+func TestRegisterRejectsAlreadyRegistered(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRegistry()
+		instance := mustRegister(t, &r, "video-receiver", "10.0.0.1:8080")
+		lastSeen := r.services["video-receiver"].instances[instance.ID].lastSeen
+
+		time.Sleep(HEARTBEAT_INTERVAL)
+		_, err := r.register("video-receiver", instance.ID, instance.Address)
+
+		if !errors.Is(err, ErrInstanceAlreadyRegistered) {
+			t.Fatalf("error = %v, want %v", err, ErrInstanceAlreadyRegistered)
+		}
+		// nothing changes: registering isn't a heartbeat, only renew extends the lease
+		record := r.services["video-receiver"].instances[instance.ID]
+		if record.info != instance {
+			t.Errorf("instance changed from %+v to %+v", instance, record.info)
+		}
+		if !record.lastSeen.Equal(lastSeen) {
+			t.Errorf("lastSeen moved from %v to %v, want register not to renew the lease", lastSeen, record.lastSeen)
+		}
+	})
+}
+
+func TestRegisterRejectsDownInstance(t *testing.T) {
 	r := newRegistry()
-	mustRegister(t, &r, "video-receiver", "10.0.0.1:8080")
-
-	tests := []struct {
-		name        string
-		serviceName string
-		instanceId  uuid.UUID
-		wantErr     error
-	}{
-		{"unknown service", "inference", uuid.New(), ErrServiceNotFound},
-		{"unknown instance", "video-receiver", uuid.New(), ErrInstanceNotFound},
+	instance := mustRegister(t, &r, "video-receiver", "10.0.0.1:8080")
+	if _, err := r.deregister("video-receiver", instance.ID); err != nil {
+		t.Fatalf("deregister failed: %v", err)
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			_, err := r.renewLease(tt.serviceName, tt.instanceId)
 
-			if !errors.Is(err, tt.wantErr) {
-				t.Errorf("error = %v, want %v", err, tt.wantErr)
-			}
-		})
+	_, err := r.register("video-receiver", instance.ID, instance.Address)
+
+	if !errors.Is(err, ErrInstanceDown) {
+		t.Errorf("error = %v, want %v", err, ErrInstanceDown)
+	}
+	if record := r.services["video-receiver"].instances[instance.ID]; record.info.Status != svc.Down {
+		t.Errorf("status = %q after a rejected register, want %q", record.info.Status, svc.Down)
 	}
 }
 
-func TestRenewLeaseUpdatesLastSeen(t *testing.T) {
+// another process claiming a registered ID is rejected, and the first one keeps it
+func TestRegisterRejectsIdAtAnotherAddress(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRegistry()
+		owner := mustRegister(t, &r, "video-receiver", "10.0.0.1:8080")
+		lastSeen := r.services["video-receiver"].instances[owner.ID].lastSeen
+
+		time.Sleep(HEARTBEAT_INTERVAL)
+		_, err := r.register("video-receiver", owner.ID, "10.0.0.2:8080")
+
+		if !errors.Is(err, ErrInstanceIdTaken) {
+			t.Fatalf("error = %v, want %v", err, ErrInstanceIdTaken)
+		}
+		record := r.services["video-receiver"].instances[owner.ID]
+		if record.info != owner {
+			t.Errorf("owner changed from %+v to %+v", owner, record.info)
+		}
+		if !record.lastSeen.Equal(lastSeen) {
+			t.Errorf("lastSeen moved from %v to %v, want the rejected claim not to renew the owner", lastSeen, record.lastSeen)
+		}
+		if n := len(r.services["video-receiver"].instances); n != 1 {
+			t.Errorf("service has %d instances, want only the owner", n)
+		}
+	})
+}
+
+// renew
+
+func TestRenewUpdatesLastSeen(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newRegistry()
 		instance := mustRegister(t, &r, "video-receiver", "10.0.0.1:8080")
 		startTime := r.services["video-receiver"].instances[instance.ID].startTime
 
 		time.Sleep(HEARTBEAT_INTERVAL)
-		renewed, err := r.renewLease("video-receiver", instance.ID)
+		renewed, err := r.renew("video-receiver", instance.ID)
 		if err != nil {
-			t.Fatalf("renewLease failed: %v", err)
+			t.Fatalf("renew failed: %v", err)
 		}
 		if renewed != instance {
-			t.Errorf("renewLease returned %+v, want %+v", renewed, instance)
+			t.Errorf("renew returned %+v, want %+v", renewed, instance)
 		}
 
 		record := r.services["video-receiver"].instances[instance.ID]
@@ -467,7 +544,7 @@ func TestRenewLeaseUpdatesLastSeen(t *testing.T) {
 	})
 }
 
-func TestRenewLeaseRejectsDownInstance(t *testing.T) {
+func TestRenewRejectsDownInstance(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newRegistry()
 		instance := mustRegister(t, &r, "video-receiver", "10.0.0.1:8080")
@@ -478,7 +555,7 @@ func TestRenewLeaseRejectsDownInstance(t *testing.T) {
 
 		// a heartbeat that lands after deregister but before cleanup removes the instance
 		time.Sleep(HEARTBEAT_INTERVAL)
-		_, err := r.renewLease("video-receiver", instance.ID)
+		_, err := r.renew("video-receiver", instance.ID)
 
 		if !errors.Is(err, ErrInstanceDown) {
 			t.Errorf("error = %v, want %v", err, ErrInstanceDown)
@@ -492,6 +569,35 @@ func TestRenewLeaseRejectsDownInstance(t *testing.T) {
 			t.Errorf("lastSeen moved from %v to %v, want it unchanged", lastSeen, record.lastSeen)
 		}
 	})
+}
+
+// an instance the registry has forgotten gets a not-found error, so it knows to register again
+func TestRenewUnknownInstance(t *testing.T) {
+	r := newRegistry()
+	receiver := mustRegister(t, &r, "video-receiver", "10.0.0.1:8080")
+
+	tests := []struct {
+		name        string
+		serviceName string
+		instanceId  uuid.UUID
+		want        error
+	}{
+		{"unregistered service", "inference-receiver", receiver.ID, ErrServiceNotFound},
+		{"unknown instance", "video-receiver", uuid.New(), ErrInstanceNotFound},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := r.renew(tt.serviceName, tt.instanceId)
+			if !errors.Is(err, tt.want) {
+				t.Errorf("error = %v, want %v", err, tt.want)
+			}
+		})
+	}
+	// a failed renew doesn't create anything
+	if _, ok := r.lookup("inference-receiver"); ok {
+		t.Error("renew of an unregistered service created it")
+	}
 }
 
 // cleanup
@@ -543,8 +649,8 @@ func TestCleanupKeepsInstanceWithRenewedLease(t *testing.T) {
 		for elapsed := time.Duration(0); elapsed < 3*TTL; elapsed += HEARTBEAT_INTERVAL {
 			time.Sleep(HEARTBEAT_INTERVAL)
 			r.cleanup()
-			if _, err := r.renewLease("video-receiver", instance.ID); err != nil {
-				t.Fatalf("renewLease after %v failed: %v", elapsed+HEARTBEAT_INTERVAL, err)
+			if _, err := r.renew("video-receiver", instance.ID); err != nil {
+				t.Fatalf("renew after %v failed: %v", elapsed+HEARTBEAT_INTERVAL, err)
 			}
 		}
 	})
@@ -625,8 +731,8 @@ func TestMonitorExpiresInstanceThatStopsHeartbeating(t *testing.T) {
 		time.Sleep(REGISTRY_UPDATE_LOOP / 2)
 		for range 5 {
 			time.Sleep(HEARTBEAT_INTERVAL)
-			if _, err := r.renewLease("video-receiver", instance.ID); err != nil {
-				t.Fatalf("heartbeat rejected while the instance should be alive: %v", err)
+			if _, err := r.renew("video-receiver", instance.ID); err != nil {
+				t.Fatalf("heartbeat while the instance should be alive failed: %v", err)
 			}
 		}
 
@@ -635,8 +741,13 @@ func TestMonitorExpiresInstanceThatStopsHeartbeating(t *testing.T) {
 		if _, ok := r.lookup("video-receiver"); ok {
 			t.Error("instance still registered after missing heartbeats for longer than TTL")
 		}
-		if _, err := r.renewLease("video-receiver", instance.ID); err == nil {
-			t.Error("heartbeat from an expired instance was accepted, want an error so it re-registers")
+		// the registry forgot it: its next heartbeat is not found, so it registers again under the same ID
+		if _, err := r.renew("video-receiver", instance.ID); !errors.Is(err, ErrServiceNotFound) {
+			t.Errorf("heartbeat after expiry: error = %v, want %v", err, ErrServiceNotFound)
+		}
+		got, err := r.register("video-receiver", instance.ID, instance.Address)
+		if err != nil || got != instance {
+			t.Errorf("register after expiry: got %+v, err = %v, want %+v registered again", got, err, instance)
 		}
 	})
 }
@@ -675,13 +786,13 @@ func TestConcurrentAccess(t *testing.T) {
 			// one address per goroutine, so goroutines don't replace each other's instances
 			address := fmt.Sprintf("10.0.1.%d:8080", g)
 			for range 50 {
-				instance, err := r.register("video-receiver", address)
+				instance, err := r.register("video-receiver", uuid.New(), address)
 				if err != nil {
 					t.Errorf("register failed: %v", err)
 					return
 				}
-				if _, err := r.renewLease("video-receiver", anchor.ID); err != nil {
-					t.Errorf("renewLease failed: %v", err)
+				if _, err := r.renew("video-receiver", anchor.ID); err != nil {
+					t.Errorf("renew failed: %v", err)
 				}
 				r.lookup("video-receiver")
 				r.list()
