@@ -46,8 +46,7 @@ All of it is in `video-feed.go`: `main` dials the receiver, `cameraCapture` make
   network to model: a stall that blocks everything behind it (today) or per-frame jitter.
 - [ ] Startup race: `depends_on` doesn't wait for the receiver to listen, and video-feed exits if the
   dial fails or the connection drops. Reconnect with backoff, or add a compose healthcheck with
-  `condition: service_healthy`. More urgent now: video-receiver exits when it loses its registration
-  (a registry outage longer than the 10 s lease), so a registry outage ends the stream for good.
+  `condition: service_healthy`. A receiver restart ends the stream for good.
 - [ ] Fault injection is mixed into the business logic: `sendVideoBytes` sends frames *and*
   simulates the bad network. Move the chaos into a writer that wraps any `io.Writer`
   (`internal/chaos`).

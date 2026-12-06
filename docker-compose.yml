@@ -27,7 +27,7 @@ services:
     build:
       context: ./src
       dockerfile: ./services/inference-receiver/Dockerfile
-    restart: on-failure # exits when it can't register or loses its registration
+    restart: on-failure
     depends_on:
       - *registry
     environment:
@@ -40,7 +40,7 @@ services:
     build: 
       context: ./src
       dockerfile: ./services/video-receiver/Dockerfile
-    restart: on-failure # exits when it can't register or loses its registration
+    restart: on-failure
     depends_on:
       - *registry
       - *video-store
