@@ -5,9 +5,11 @@ later, for the offline model-improvement system.
 
 ## What it does today
 
-- `main` is empty, so the container exits as soon as it starts. It's waiting for `platform.Run`:
-  video-store is the first service that will run on it and register with svcregistry (see
-  [platform](../../internal/platform/README.md)).
+- `serveVideoStore` is the service's own job, the function `platform.Run` will call: it accepts
+  connections, logs each one's remote address and closes it.
+- `main` is still empty, so the container exits as soon as it starts. It will call
+  `platform.Run(serveVideoStore)`: video-store is the first service on `Run`, and the first to
+  register with svcregistry (see [platform](../../internal/platform/README.md)).
 - `StorageDestination.Write` is a placeholder sink that prints the byte count with `fmt.Printf`.
   Nothing calls it yet.
 
@@ -25,13 +27,14 @@ it will register.
 
 ## Code
 
-All of it is in `videoStore.go`.
+All of it is in `video-store.go`.
 
 ## Open work
 
-- [ ] Run on `platform.Run` once it exists, with a function that accepts connections and reads frames
-  with `video.ReadFrame` into `StorageDestination`. The "done when" checks are in
+- [ ] Call `platform.Run(serveVideoStore)` in `main`. The "done when" checks are in
   [platform's README](../../internal/platform/README.md).
+- [ ] Read frames from each connection with `video.ReadFrame` into `StorageDestination`, instead of
+  closing it straight away.
 - [ ] Design the API in layers: primitive calls, then low-level, then high-level calls built from
   them.
 - [ ] Assemble the frames into a video and save it to a file.
