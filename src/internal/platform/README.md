@@ -1,8 +1,9 @@
 # platform
 
 The chassis every service is built on: everything a service's `main` needs that isn't the service's
-own job. The goal is for a service's `main` to be one call, `platform.Run`, which isn't built yet
-(see open work).
+own job. A service's `main` is one call, `platform.Run`, which hands the service a listener and
+takes care of config, logging, registering and shutting down. No service calls it yet (see open
+work).
 
 ## What's here
 
@@ -10,6 +11,8 @@ own job. The goal is for a service's `main` to be one call, `platform.Run`, whic
 |---|---|
 | `logger.go` | `NewLogger(withAttrs...)`: JSON logs on stdout, with the level from `LOG_LEVEL` |
 | `config.go` | The env vars a service reads at startup, each one validated: `ServiceName()` (`OTEL_SERVICE_NAME`), `ContainerAddress()` (`ADVERTISE_IP:LISTEN_PORT`) and `RegistryURL()` (`REGISTRY_URL`). No other package in `internal/` reads env vars, apart from `NewLogger` reading `LOG_LEVEL` |
+| `chassis.go` | `Run(serviceApp)` and the `ServiceApp` type, the service's own job. `Run` reads the config and the signals, then calls `run`, which holds the whole lifecycle and takes the config as arguments |
+| `chassis_test.go` | Tests for `run` against an `httptest` fake registry that records each register, lease and deregister. Run them with `go test -race ./internal/platform/` |
 
 It builds on [`internal/svc`](../svc/), the service registry's API:
 
@@ -21,21 +24,21 @@ It builds on [`internal/svc`](../svc/), the service registry's API:
 Imports go one way: services → `platform` → `svc`, and svcregistry → `svc`. `svc` imports nothing
 from this repo, so `platform` can use it without an import cycle.
 
-## Open work: build `Run`
+## How `Run` works
 
-The target is for a service's `main` to look like this:
+A service's `main` looks like this:
 
 ```go
 func main() {
-	platform.Run(func(ctx context.Context, ...) error {
-		// the service's own job: accept connections, read frames, look other services up
+	platform.Run(func(ctx context.Context, listener net.Listener) error {
+		// the service's own job: accept connections until the listener is closed, read frames
 	})
 }
 ```
 
 What `Run` does:
 1. **Reads the config** with `ServiceName()`, `ContainerAddress()` and `RegistryURL()`. On an error,
-   it logs with a bare `NewLogger()` and exits 1.
+   it logs and exits 1.
 2. **Sets up the instance's identity.** It picks the instance ID with `uuid.New()`, then sets the
    default logger with `service.name` and `service.instance.id`.
 3. **Listens, then registers.** It opens the listener first, so the registry never hands out an address
@@ -55,24 +58,23 @@ What `Run` does:
 without deregistering: a panic in a goroutine the function started (such as one per connection), and a
 fatal Go error. In both cases, the instance's lease expiring removes it from the registry.
 
-Steps:
-- [ ] **Design what the service's function receives:** a listener and a way to call `FindService`.
-  Choose its name too: `platform.Service` would clash with `svc.Service`. Write the doc comments
-  before the code.
-- [ ] **Add context to `RegisterInstance`.** Replace each `time.Sleep` with a `select` on
-  `ctx.Done()` and a timer, and return when the context is cancelled.
-- [ ] **Write `run.go`:**
-  - an unexported `run(…)` that holds the lifecycle and takes the config values as arguments, so tests
-    don't need env vars;
-  - `Run`, which reads the env, makes the signal context, and calls `os.Exit(run(…))`.
-- [ ] **Test `run`** against an `httptest` fake registry that records each PUT and DELETE. Check that:
-  - it registers only after listening;
-  - it deregisters when the function returns, when it panics, and when the context is cancelled;
-  - no PUT arrives after the DELETE;
-  - a 409 from the registry stops the function.
+## Open work
+
+- [x] **Design what the service's function receives:** `ServiceApp`, which gets a context and a
+  listener.
+- [x] **Add context to `RegisterInstance`.** Its waits are a `select` on `ctx.Done()` and a timer,
+  its requests carry the context, and it returns nil when the context is cancelled.
+- [x] **Write `run`** in `chassis.go`: an unexported `run(…)` that holds the lifecycle and takes the
+  config values as arguments, so tests don't need env vars, and `Run`, which reads the env, makes the
+  signal context and calls `os.Exit(run(…))`.
+- [x] **Test `run`** against an `httptest` fake registry. The tests check that it registers only after
+  listening, deregisters when the function returns or fails and when the context is cancelled, sends
+  no PUT after the DELETE, and stops without deregistering when the registry answers 409.
+- [ ] **Recover panics in `callServiceApp`**, then delete the `t.Skip` in
+  `TestRunReturnsOneWhenServiceAppPanics`.
 - [ ] **Make video-store the first service.**
-  - Its `main` is empty and waiting. Put `platform.Run` in it, with a function that accepts
-    connections. Reading frames into `StorageDestination` can come later.
+  - `serveVideoStore` accepts connections and closes them. `main` still has to call
+    `platform.Run(serveVideoStore)`. Reading frames into `StorageDestination` can come later.
   - Its config is already in place: compose sets `OTEL_SERVICE_NAME`, `REGISTRY_URL` and
     `LISTEN_PORT`, and its Dockerfile sets `ADVERTISE_IP`.
   - Done when all of these hold:
@@ -85,5 +87,8 @@ Steps:
       the lease expires.
     - **It survives a registry restart:** after `docker compose restart svcregistry`, video-store is
       back within one lease, under the same ID.
+- [ ] **Give the service's function a way to call `FindService`** once a service needs to look
+  another up. It's also the place to stop passing `registryURL` around (see the TODO at the top of
+  `svc/client.go`).
 - [ ] **Unexport the config readers** (`ServiceName`, `ContainerAddress` and `RegistryURL`) once every
   service uses `Run`, so that only `Run` reads config.
