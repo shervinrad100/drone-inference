@@ -8,6 +8,7 @@ package svc
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -38,19 +39,18 @@ var httpClient = &http.Client{Timeout: 10 * time.Second}
 // until the registry first answers, the client doesn't know the lease, so it retries at this pace
 const registerRetryInterval = time.Second
 
-// registerInstance sends the registry this instance's address under its ID. The registry answers
-// 201 when it registered the instance. ErrInstanceAlreadyRegistered means it already was, at this
-// address: an earlier register got through, but its response was lost.
-func registerInstance(registryURL, serviceName string, instanceId uuid.UUID, address string) (RegisterInstanceResponse, error) {
+// registerInstance sends the registry this instance's address under its ID.
+// 201 when it registered the instance; ErrInstanceAlreadyRegistered means it was already registered
+func registerInstance(ctx context.Context, registryURL, serviceName string, instanceId uuid.UUID, address string) (RegisterInstanceResponse, error) {
 	endpoint, err := url.JoinPath(registryURL, "services", serviceName, "instances", instanceId.String())
 	if err != nil {
 		return RegisterInstanceResponse{}, fmt.Errorf("failed to build register URL: %w", err)
 	}
-	body, err := json.Marshal(RegisterInstanceRequest{Address: address}) // TODO
+	body, err := json.Marshal(RegisterInstanceRequest{Address: address})
 	if err != nil {
 		return RegisterInstanceResponse{}, fmt.Errorf("failed to marshal request: %w", err)
 	}
-	req, err := http.NewRequest(http.MethodPut, endpoint, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return RegisterInstanceResponse{}, fmt.Errorf("failed to create request: %w", err)
 	}
@@ -66,12 +66,12 @@ func registerInstance(registryURL, serviceName string, instanceId uuid.UUID, add
 
 // renewLease sends this instance's heartbeat. ErrInstanceNotFound means the registry has forgotten
 // the instance (it restarted, or cleanup removed it), so it has to register again.
-func renewLease(registryURL, serviceName string, instanceId uuid.UUID) (RegisterInstanceResponse, error) {
+func renewLease(ctx context.Context, registryURL, serviceName string, instanceId uuid.UUID) (RegisterInstanceResponse, error) {
 	endpoint, err := url.JoinPath(registryURL, "services", serviceName, "instances", instanceId.String(), "lease")
 	if err != nil {
 		return RegisterInstanceResponse{}, fmt.Errorf("failed to build renew URL: %w", err)
 	}
-	req, err := http.NewRequest(http.MethodPut, endpoint, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, endpoint, nil)
 	if err != nil {
 		return RegisterInstanceResponse{}, fmt.Errorf("failed to create request: %w", err)
 	}
@@ -119,10 +119,7 @@ func readRegistration(resp *http.Response) (RegisterInstanceResponse, error) {
 // It never gives up while the registry is unreachable. It returns only if the registry rejects the
 // instance (ErrInstanceRejected: the ID was deregistered, or another process has it) or sends an
 // invalid lease.
-func (instance Instance) RegisterInstance(registryURL, serviceName string) error {
-	// TODO add context
-	// context will be cancelled by DeregisterInstance, usage: defer DeregisterInstance(ctx)
-
+func (instance Instance) RegisterInstance(ctx context.Context, registryURL, serviceName string) error {
 	var lease time.Duration // unknown until the registry first answers
 	var lastRenewed time.Time
 	registered := false
@@ -130,9 +127,9 @@ func (instance Instance) RegisterInstance(registryURL, serviceName string) error
 		var registration RegisterInstanceResponse
 		var err error
 		if registered {
-			registration, err = renewLease(registryURL, serviceName, instance.ID)
+			registration, err = renewLease(ctx, registryURL, serviceName, instance.ID)
 		} else {
-			registration, err = registerInstance(registryURL, serviceName, instance.ID, instance.Address)
+			registration, err = registerInstance(ctx, registryURL, serviceName, instance.ID, instance.Address)
 		}
 
 		switch {
@@ -160,10 +157,12 @@ func (instance Instance) RegisterInstance(registryURL, serviceName string) error
 			continue
 
 		case errors.Is(err, ErrInstanceRejected):
-			slog.Error("service registry rejected this instance, stopping", "err", err)
 			return err
 
-		case lastRenewed.IsZero(): // TODO when will we get this branch?
+		case ctx.Err() != nil:
+			return nil
+
+		case lastRenewed.IsZero():
 			slog.Warn("failed to register with the service registry, retrying", "err", err)
 
 		default:
@@ -177,21 +176,29 @@ func (instance Instance) RegisterInstance(registryURL, serviceName string) error
 			}
 		}
 
+		var wait time.Duration
 		if lastRenewed.IsZero() {
-			time.Sleep(registerRetryInterval)
+			wait = registerRetryInterval
 		} else {
-			time.Sleep(lease / 4)
+			wait = lease / 4
 		}
+
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(wait):
+		}
+
 	}
 }
 
 // handles the netwok calls by sending a deregister request to the registry
-func (instance Instance) DeregisterInstance(registryURL, serviceName string) error {
+func (instance Instance) DeregisterInstance(ctx context.Context, registryURL, serviceName string) error {
 	endpoint, err := url.JoinPath(registryURL, "services", serviceName, "instances", instance.ID.String())
 	if err != nil {
 		return fmt.Errorf("failed to build deregister URL: %w", err)
 	}
-	req, err := http.NewRequest(http.MethodDelete, endpoint, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, endpoint, nil)
 	if err != nil {
 		return fmt.Errorf("failed to create request: %w", err)
 	}
